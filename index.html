@@ -30,9 +30,10 @@ canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none;displa
 <div id="note" aria-live="polite">Put your finger on the glass</div></div>
 <button id="motion" aria-label="Turn on phone motion" hidden></button>
 
+<script src="ears.js?v=5"></script>
 <script>
 {
-const BUILD=4; // raise by one with every change
+const BUILD=5; // raise by one with every change
 const $=i=>document.getElementById(i), cv=$('c'), g=cv.getContext('2d'), stage=$('stage'), note=$('note');
 const calm=matchMedia('(prefers-reduced-motion:reduce)').matches;
 const clamp=(v,a,b)=>v<a?a:v>b?b:v, mix=(a,b,t)=>a+(b-a)*t, ease=(r,dt)=>1-Math.exp(-r*dt);
@@ -95,7 +96,7 @@ function seg(a,b,w,o,id){const m=[];for(let i=0;i<=5;i++)m.push([mix(a[0],b[0],i
 
 /* ---------- creature state ---------- */
 const c={x:0,y:1.05,d:.5,vx:0,vy:0,vd:0,rot:0,vr:0,sq:0,vs:0,yaw:0,pitch:0,by:0,step:0,ground:false,
-  reach:0,side:1,startle:0,sleep:0,rest:0,blink:2,fly:1,speed:0,goal:0,pg:0,level:0,down:false,surf:0,tilted:0,va:0,back:false,flatFor:0,fs:1,bank:0,wave:0};
+  reach:0,side:1,startle:0,sleep:0,rest:0,blink:2,fly:1,speed:0,goal:0,pg:0,level:0,down:false,surf:0,tilted:0,va:0,back:false,flatFor:0,fs:1,bank:0,wave:0,heed:0,tilt:1};
 // the four sides he can stand on besides the back wall, by the angle that is "up" from each
 const side=a=>{const u=[Math.round(Math.sin(a)),Math.round(Math.cos(a))],t=[u[1],-u[0]];return{a,u,t,hu:Math.abs(u[0])*.5+Math.abs(u[1])*A/2,ht:Math.abs(u[1])*.5+Math.abs(u[0])*A/2}};
 const over=(q,x,y)=>x*q.u[0]+(y-A/2)*q.u[1]+q.hu, along=(q,x,y)=>x*q.t[0]+(y-A/2)*q.t[1];
@@ -206,7 +207,7 @@ function sim(dt){
   else{ly=Math.atan2(eye.x-c.x,E);lp=Math.atan2(EY()-c.y-.2,E)}
   if(!idle.look||touch){const u=Math.sin(c.rot),w=Math.cos(c.rot);[ly,lp]=[ly*w-lp*u,ly*u+lp*w]}
   c.yaw+=(ly-c.yaw)*ease(6,dt);c.pitch+=(lp-c.pitch)*ease(6,dt);c.by+=(ly*.5-c.by)*ease(3,dt);
-  c.wave-=dt;c.blink-=dt;if(c.blink<-.13)c.blink=1.5+Math.random()*4;
+  c.wave-=dt;c.heed-=dt;c.blink-=dt;if(c.blink<-.13)c.blink=1.5+Math.random()*4;
 }
 
 /* ---------- drawing ---------- */
@@ -290,7 +291,7 @@ function creature(){
      g.beginPath();g.moveTo(w.a[0]+dx*.3,w.a[1]+dy*.3);g.lineTo(e[0]-dx*.08,e[1]-dy*.08);g.stroke()}
   arms.forEach((w,n)=>{if(w!==R||c.reach<.1)wing(w,n)});
   // head
-  g.save();const hs=mix(.72,1,F);g.translate(0,418*F-418*hs);g.scale(1,hs);g.translate(0,290);g.rotate(-clamp(yaw*.1+(sleepy*.12),-.2,.2)+(panic?Math.sin(now*19)*.05:0));g.translate(yaw*10,-290-sleepy*16+pit*6);
+  g.save();const hs=mix(.72,1,F);g.translate(0,418*F-418*hs);g.scale(1,hs);g.translate(0,290);g.rotate(-clamp(yaw*.1+(sleepy*.12),-.2,.2)+(panic?Math.sin(now*19)*.05:0)+c.tilt*.2*clamp(c.heed*4,0,1));g.translate(yaw*10,-290-sleepy*16+pit*6);
   fill(HEAD,'#f8f8f4');
   g.save();trace(HEAD,true,0);g.clip();                       // chin shading, as in the sketch
   for(let i=0;i<5;i++)ink([[-100,300-i*7],[-40,276-i*3],[40,282-i*3],[108,318-i*7]],16,.13,false,44+i);g.restore();
@@ -304,7 +305,7 @@ function creature(){
   });
   if(Math.abs(yaw)<1.45){const x=Math.sin(yaw)*122,w=Math.cos(yaw*.85),y=430+pit*56;
     if(panic||hurt){const q=[];for(let i=0;i<8;i++){const a=i/8*6.283;q.push([x+Math.cos(a)*10*w,y+Math.sin(a)*12])}fill(q,`rgb(${INK})`)}
-    else if(contact||c.wave>0)ink([[x-15*w,y+3],[x,y-6],[x+15*w,y+3]],8,1,false,58,1);
+    else if(contact||c.wave>0||c.heed>1.8)ink([[x-15*w,y+3],[x,y-6],[x+15*w,y+3]],8,1,false,58,1);
     else ink([[x-9*w,y],[x+9*w,y+2]],10,1,false,58,1)}
   g.restore();
   if(c.reach>=.1)wing(R,4);
@@ -341,8 +342,9 @@ function step(dt){
 const hover={x:0,y:0};
 function pos(e){const r=cv.getBoundingClientRect(),a=spin*Math.PI/180,u=e.clientX-r.left-r.width/2,v=e.clientY-r.top-r.height/2,
   px=clamp(u*Math.cos(a)-v*Math.sin(a)+W/2,0,W),py=clamp(u*Math.sin(a)+v*Math.cos(a)+H/2,0,H);return{px,py,x:px/W-.5,y:(H-py)/W}}
-cv.addEventListener('pointerdown',e=>{const p=pos(e),l=P(0,A,.5);
+cv.addEventListener('pointerdown',e=>{lastTouch=performance.now();const p=pos(e),l=P(0,A,.5);
   if(Math.hypot(p.px-l[0],p.py-l[1])<Math.max(38,W*.11)){lamp=!lamp;return}
+  if(audio&&audio.state!=='running')audio.resume();
   try{cv.setPointerCapture(e.pointerId)}catch{}
   touch={...p,id:e.pointerId};note.style.opacity=0});
 cv.addEventListener('pointermove',e=>{const p=pos(e);if(touch&&e.pointerId===touch.id)Object.assign(touch,p);
@@ -447,10 +449,36 @@ function seeMotion(px,w,h,box,t){ // px: RGBA of a tiny picture, box: your face 
       if(a.at.length>=4&&t>wave.cool){wave.cool=t+4500;wave.count++;a.at=[];greet()}}});
 }
 function greet(){c.wave=2.6;c.rest=0;c.sleep=Math.min(c.sleep,.2);idle.look=null;idle.t=Math.max(idle.t,3);idle.x=c.x;idle.y=c.y;idle.d=c.d;if(c.ground){idle.a=along(side(c.surf),c.x,c.y);c.vs+=1.1}}
+/* ---------- his name: he learns the sound you keep making at him, over days ---------- */
+const fast=location.hash==='#fast'; // for testing: every minute counts as a new day, in a separate memory
+const KEY_='glassbox.ears'+(fast?'.fast':''),today=()=>fast?Math.floor(Date.now()/6e4):Math.floor((Date.now()-new Date().getTimezoneOffset()*6e4)/864e5);
+let memory=null,audio=null,saveAt=0,heardCount=0,lastTouch=-1e9;
+try{memory=window.Ears&&new Ears.Memory(JSON.parse(localStorage.getItem(KEY_)||'null'))}catch{memory=new Ears.Memory()}
+function startEars(stream){
+  if(!memory||!audio||!stream.getAudioTracks().length)return;
+  const src=audio.createMediaStreamSource(stream),node=audio.createScriptProcessor(1024,1,1),ear=new Ears.Ear(audio.sampleRate,heard);
+  node.onaudioprocess=e=>ear.push(e.inputBuffer.getChannelData(0));src.connect(node);node.connect(audio.destination); // passes silence, plays nothing
+}
+function heard(x){
+  const t=performance.now();
+  if(t-lastTouch<250||!(touch||!face.on||!face.ref||t-face.at<2500))return; // only counts when you are with him
+  heardCount++;const m=memory.hear(x,today());
+  if(t>saveAt){saveAt=t+1500;setTimeout(()=>{try{localStorage.setItem(KEY_,JSON.stringify(memory.save()))}catch{}},900)}
+  if(m.name&&Math.random()<clamp((m.known-.6)/2.4,0,.95))answer(m.known);
+}
+function answer(k){ // first a glance, then he perks up, and in the end he comes to you
+  if(c.sleep>.5&&k<1.6)return;
+  c.heed=k<2.6?1.7:3.2;c.tilt=Math.random()<.5?-1:1;c.rest=0;c.sleep=0;idle.look=null;idle.t=c.heed+1;idle.x=c.x;idle.y=c.y;idle.d=c.d;idle.a=along(side(c.surf),c.x,c.y);
+  if(k>=1.6&&c.ground)c.vs+=1.2;
+  if(k>=2.6){idle.x=idle.a=0;idle.y=clamp(c.y,.6,A-.6);idle.d=.2}
+}
+const openAudio=()=>{if(window.claude)return;try{audio=audio||new (window.AudioContext||window.webkitAudioContext)();audio.resume()}catch{}};
 async function watchFace(){
   if(window.claude||face.on||!navigator.mediaDevices?.getUserMedia)return;face.on=true;
   try{
-    const cam=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:'user',width:{ideal:640},height:{ideal:480},frameRate:{ideal:30}}});
+    const video={facingMode:'user',width:{ideal:640},height:{ideal:480},frameRate:{ideal:30}},ask=o=>navigator.mediaDevices.getUserMedia(o);
+    const cam=await ask({video,audio:{echoCancellation:false,autoGainControl:false}}).catch(()=>ask({video}));
+    openAudio();try{startEars(cam)}catch(e){console.warn('No hearing:',e?.message||e)}
     const v=document.createElement('video');v.muted=v.playsInline=true;v.setAttribute('playsinline','');v.setAttribute('aria-hidden','true');
     v.style.cssText='position:fixed;left:0;top:0;width:2px;height:2px;opacity:.01;pointer-events:none';v.srcObject=cam;document.body.append(v);await v.play();
     const {FaceDetector}=await import('./face/vision_bundle.mjs');
@@ -471,7 +499,7 @@ async function watchFace(){
     const next=()=>v.requestVideoFrameCallback?v.requestVideoFrameCallback(look):setTimeout(look,50);next();
   }catch(e){console.warn('No face tracking, using motion only:',e?.message||e)}
 }
-document.addEventListener('visibilitychange',()=>{lean0=null;pZ=null;still=0;t0=performance.now();touch=null;prev=t0;face.ref=null;if(live&&!document.hidden)setTimeout(watchFace,300)});
+document.addEventListener('visibilitychange',()=>{lean0=null;pZ=null;still=0;t0=performance.now();touch=null;prev=t0;face.ref=null;if(!document.hidden){audio?.resume();if(live)setTimeout(watchFace,300)}});
 const mb=$('motion'),DO=window.DeviceOrientationEvent;let perms=null,state='granted';
 let asked=false;const say=t=>{note.textContent=t;note.style.opacity=1;met=false};
 const BLOCKED='No motion in this app. Open me in Safari or Chrome.';
@@ -482,7 +510,7 @@ function onMove(e){ // steps show up as a steady shake
 }
 function listen(){addEventListener('devicemotion',onMove);addEventListener('deviceorientation',onTilt);setTimeout(()=>{if(!live)say(BLOCKED)},1500)}
 // the first tap anywhere turns motion on
-mb.addEventListener('click',async()=>{if(asked)return;asked=true;
+mb.addEventListener('click',async()=>{if(asked)return;asked=true;openAudio();
   try{
     if(perms&&state!=='granted'){await perms.request(['motion']);state=await perms.state('motion')}
     if(DO?.requestPermission){const r=await DO.requestPermission();if(r!=='granted')throw 0}
@@ -494,9 +522,9 @@ mb.addEventListener('click',async()=>{if(asked)return;asked=true;
   if(window.claude?.use){try{perms=await claude.use('permissions');state=perms?await perms.state('motion'):'unavailable'}catch{state='unavailable'}
     if(state==='unavailable'||state==='denied'){say(BLOCKED);return}}
   if(state==='granted'&&!DO.requestPermission){asked=true;listen();return}
-  say(window.claude?'Tap to pick up the box':'Tap to pick up the box. The camera only finds your face, and nothing leaves your phone.');mb.hidden=false;
+  say(window.claude?'Tap to pick up the box':'Tap to pick up the box. He can see and hear you, but nothing leaves your phone.');mb.hidden=false;
 })();
-window.__box={wave,greet,face,setWalk(v){walking=v},onFace,lens,c,get walking(){return walking},G,step,eye,stop(){requestAnimationFrame=()=>{}}};
+window.__box={memory,answer,get heardCount(){return heardCount},get audio(){return audio&&audio.state},wave,greet,face,setWalk(v){walking=v},onFace,lens,c,get walking(){return walking},G,step,eye,stop(){requestAnimationFrame=()=>{}}};
 requestAnimationFrame(frame);
 // home-screen copies can hold on to an old build: load the newest one once per launch
 if(location.hostname.endsWith('github.io'))try{if(!sessionStorage.fresh){sessionStorage.fresh=1;
