@@ -1,0 +1,366 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Creature in a glass box</title>
+<meta name="claude:search" content="A virtual pet prototype. The phone screen becomes a glass box with a small egg-headed charcoal creature living inside. Tilting the phone changes the view into the room and makes the creature slide; touching the glass brings it over to press its hand against your finger. Hand-drawn pencil look, like a Tamagotchi in a 3D diorama.">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Glass box">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Gaegu:wght@700&display=swap">
+<style>
+:root{color-scheme:light;--paper:#e9e9e4;--ink:#1d1c1e}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;overflow:hidden;overscroll-behavior:none}
+body{margin:0;background:var(--paper);color:var(--ink);font:700 20px/1.2 Gaegu,"Comic Sans MS",cursive;
+  user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+#stage{position:fixed;inset:0;margin:auto}
+@media(pointer:fine){#stage{max-width:56vh}}
+canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none;display:block}
+#motion{position:fixed;inset:0;width:100%;border:0;background:none;color:inherit;font:inherit}
+#motion:focus-visible{outline:4px solid var(--ink);outline-offset:-8px}
+[hidden]{display:none!important}
+#note{position:absolute;left:0;right:0;top:calc(env(safe-area-inset-top) + 25%);text-align:center;font-size:23px;padding:0 24%;pointer-events:none;transition:opacity .6s}
+</style>
+</head>
+<body>
+<div id="stage"><canvas id="c" role="img" aria-label="A small egg-headed creature standing in a glass box"></canvas>
+<div id="note" aria-live="polite">Put your finger on the glass</div></div>
+<button id="motion" aria-label="Turn on phone motion" hidden></button>
+
+<script>
+{
+const $=i=>document.getElementById(i), cv=$('c'), g=cv.getContext('2d'), stage=$('stage'), note=$('note');
+const calm=matchMedia('(prefers-reduced-motion:reduce)').matches;
+const clamp=(v,a,b)=>v<a?a:v>b?b:v, mix=(a,b,t)=>a+(b-a)*t, ease=(r,dt)=>1-Math.exp(-r*dt);
+
+/* ---------- tuning: change these to change the feel ---------- */
+const T={
+  eyeDist:2.4,     // how far your eye is from the glass, in screen widths
+  depth:1.0,       // how deep the room is, in screen widths
+  gravity:4.2,
+  grip:.34,        // how far you can tip before he slips (.34 is about 20 degrees)
+  slide:.14,       // friction once he is slipping
+  walk:.55,        // walking speed
+  hurry:1.25,      // speed when he comes to your finger
+  stamina:4.5      // seconds he can flutter to reach a high finger
+};
+const S=.8/575, HH=.40, HW=.17, PAPER='#e9e9e4', INK='29,28,30';
+
+/* ---------- size ---------- */
+let W=1,H=1,A=2,dpr=1,grain;
+function size(){
+  const r=stage.getBoundingClientRect(); dpr=Math.min(devicePixelRatio||1,2);
+  W=Math.max(1,r.width);H=Math.max(1,r.height);A=H/W;cv.width=W*dpr;cv.height=H*dpr;
+}
+new ResizeObserver(size).observe(stage); size();
+{ // paper tooth: flecks of paper colour that break up the ink like charcoal
+  const n=256,k=document.createElement('canvas');k.width=k.height=n;const q=k.getContext('2d'),d=q.createImageData(n,n);
+  for(let i=0;i<n*n;i++){const v=Math.random();d.data.set([233,233,228,v>.62?(v-.62)*330:0],i*4)}
+  q.putImageData(d,0,0);grain=g.createPattern(k,'repeat');
+}
+
+/* ---------- the window: your eye moves, the glass stays put ---------- */
+const eye={x:0,y:0,tx:0,ty:0};
+const EY=()=>A*.44+eye.y;
+function P(x,y,d){const t=T.eyeDist/(T.eyeDist+d);return[(eye.x+(x-eye.x)*t+.5)*W,H-(EY()+(y-EY())*t)*W,t]}
+
+/* ---------- charcoal ---------- */
+let seed=1;const rnd=()=>{seed=(seed*16807)%2147483647;return seed/2147483647-.5};
+let boil=0;
+function trace(pts,closed,j){
+  const n=pts.length,q=pts.map(p=>[p[0]+rnd()*j,p[1]+rnd()*j]),at=i=>closed?q[(i+n)%n]:q[clamp(i,0,n-1)];
+  g.beginPath();g.moveTo(q[0][0],q[0][1]);
+  for(let i=0;i<(closed?n:n-1);i++){const a=at(i-1),b=at(i),c=at(i+1),d=at(i+2);
+    g.bezierCurveTo(b[0]+(c[0]-a[0])/6,b[1]+(c[1]-a[1])/6,c[0]-(d[0]-b[0])/6,c[1]-(d[1]-b[1])/6,c[0],c[1])}
+  if(closed)g.closePath();
+}
+function ink(pts,w,o=1,closed=false,id=1,j=w*.35){
+  g.lineCap=g.lineJoin='round';
+  for(let k=0;k<3;k++){seed=id*977+k*131+boil*53+7;rnd();trace(pts,closed,j*(1+k*.5));
+    g.strokeStyle=`rgba(${INK},${o*[.3,.6,.4][k]})`;g.lineWidth=w*[1.35,.85,.45][k];g.stroke()}
+}
+function fill(pts,c){trace(pts,true,0);g.fillStyle=c;g.fill()}
+function poly(pts,c){g.beginPath();pts.forEach((p,i)=>i?g.lineTo(p[0],p[1]):g.moveTo(p[0],p[1]));g.closePath();g.fillStyle=c;g.fill()}
+function seg(a,b,w,o,id){const m=[];for(let i=0;i<=5;i++)m.push([mix(a[0],b[0],i/5),mix(a[1],b[1],i/5)]);ink(m,w,o,false,id,1.6)}
+
+/* ---------- creature state ---------- */
+const c={x:0,y:HH,d:.55,vx:0,vy:0,vd:0,rot:0,vr:0,sq:0,vs:0,yaw:0,pitch:0,by:0,step:0,slip:false,ground:true,
+  reach:0,side:1,wind:T.stamina,tired:0,ouch:0,sleep:0,blink:2,up:0,fly:0,speed:0};
+const G={x:0,y:-1,d:0}, tip={x:0,y:0,tx:0,ty:0};
+let live=false, touch=null, lamp=true, dark=0, prints=[], idle={x:0,d:.55,t:1,look:null}, pressed=false, met=false;
+const UPS=[[0,1],[-1,0],[0,-1],[1,0]]; // floor, right wall, ceiling, left wall
+const angDiff=(a,b)=>Math.atan2(Math.sin(a-b),Math.cos(a-b));
+
+function think(dt){
+  let want=null;
+  if(touch){
+    const fx=touch.x,fy=touch.y;
+    if(fx>.2)c.side=1;else if(fx<-.2)c.side=-1;else if(!pressed&&Math.abs(fx-c.x)>.08)c.side=fx>c.x?1:-1;
+    want={x:clamp(fx-c.side*.2,-.5+HW,.5-HW),d:.18,run:T.hurry,h:fy-.5};
+  }else if(c.sleep<.3){
+    idle.t-=dt;
+    if(idle.t<0){const r=Math.random();idle.t=1.5+Math.random()*4;
+      if(r<.55){idle.x=(Math.random()-.5)*.6;idle.d=.2+Math.random()*(T.depth-.4)}
+      else if(r<.7){idle.x=c.x*.5;idle.d=.2}
+      idle.look=Math.random()<.4?[(Math.random()-.5)*2.2,(Math.random()-.4)*.9]:null}
+    want={x:idle.x,d:idle.d,run:T.walk,h:0};
+  }
+  return want;
+}
+function sim(dt){
+  // stand-in tilt when there is no gyroscope
+  if(!live){tip.x+=(tip.tx-tip.x)*ease(9,dt);tip.y+=(tip.ty-tip.y)*ease(9,dt);
+    const r=tip.x*1.15,p=tip.y*.8;G.x=Math.sin(r)*Math.cos(p);G.y=-Math.cos(r)*Math.cos(p);G.d=Math.sin(p);
+    eye.tx=hover.x+tip.x*.75;eye.ty=hover.y+tip.y*.6}
+  eye.x+=(eye.tx-eye.x)*ease(14,dt);eye.y+=(eye.ty-eye.y)*ease(14,dt);
+
+  // which side of the box is "down"
+  const m=Math.hypot(G.x,G.y);
+  if(m>.4){const dot=u=>-(G.x*u[0]+G.y*u[1])/m;
+    if(dot(UPS[c.up])<.52)c.up=UPS.map((u,i)=>[dot(u),i]).sort((a,b)=>b[0]-a[0])[0][1]}
+  const U=UPS[c.up], goal=Math.atan2(U[0],U[1]);
+  c.vr+=(angDiff(goal,c.rot)*70-c.vr*11)*dt;c.rot+=c.vr*dt;
+
+  const flat=c.up%2===0, gt=flat?G.x:G.y, slope=Math.hypot(gt,G.d);
+  if(!c.slip&&slope>T.grip){c.slip=true;c.ouch=Math.max(c.ouch,.25)} else if(c.slip&&slope<T.grip*.62)c.slip=false;
+
+  const want=think(dt);
+  // flutter to a finger that is too high to reach
+  let lift=false;
+  if(want&&c.up===0&&!c.slip&&c.tired<=0&&want.h>.05&&Math.abs(c.x-want.x)<.2&&c.d<.45)lift=true;
+  if(lift){c.wind-=dt*(want.h>.12?1:.4);if(c.wind<0){c.tired=2.2;lift=false}}
+  else c.wind=Math.min(T.stamina,c.wind+dt*1.6);
+  c.tired-=dt;c.fly+=((lift?1:0)-c.fly)*ease(10,dt);
+
+  const ax=G.x*T.gravity,ay=G.y*T.gravity,ad=G.d*T.gravity;
+  if(lift){
+    c.vx+=((want.x-c.x)*22-c.vx*8)*dt;c.vd+=((want.d-c.d)*22-c.vd*8)*dt;
+    const hy=HH+Math.min(want.h,A-2*HH)+Math.sin(now*9)*.012;c.vy+=((hy-c.y)*20-c.vy*7)*dt;
+  }else if(c.ground){
+    if(c.slip){
+      const v=Math.hypot(flat?c.vx:c.vy,c.vd)||1,f=T.slide*T.gravity,k=clamp(v*8,0,1);
+      if(flat)c.vx+=(ax-f*k*c.vx/v)*dt;else c.vy+=(ay-f*k*c.vy/v)*dt;
+      c.vd+=(ad-f*k*c.vd/v)*dt;
+    }else{
+      let tx=0,td=0;
+      if(want){const dx=flat?want.x-c.x:0,dy=!flat&&touch?clamp(touch.y,.2,A-.2)-c.y:0,dd=want.d-c.d,L=Math.hypot(dx,dy,dd);
+        if(L>.015){const v=Math.min(want.run*(1-dark*.4),L*6)/L;tx=(flat?dx:dy)*v;td=dd*v}}
+      const e=ease(12,dt);if(flat)c.vx+=(tx-c.vx)*e;else c.vy+=(tx-c.vy)*e;c.vd+=(td-c.vd)*e;
+    }
+    if(flat)c.vy+=ay*dt;else c.vx+=ax*dt;
+  }else{c.vx+=ax*dt;c.vy+=ay*dt;c.vd+=ad*dt}
+
+  c.x+=c.vx*dt;c.y+=c.vy*dt;c.d+=c.vd*dt;
+  const s=Math.abs(Math.sin(c.rot)),k=Math.abs(Math.cos(c.rot)),X=s*HH+k*HW,Y=k*HH+s*HW;
+  c.ground=false;
+  const hit=(axis,v,isFeet)=>{const sp=Math.abs(v);if(sp>.5){if(isFeet)c.vs-=sp*3.2;c.ouch=Math.max(c.ouch,clamp(sp*.4,.2,.9));navigator.vibrate?.(8)}
+    if(isFeet)c.ground=true;c[axis]=Math.abs(v)>.7?-v*.22:0};
+  if(c.x<-.5+X){c.x=-.5+X;hit('vx',c.vx,c.up===3)} if(c.x>.5-X){c.x=.5-X;hit('vx',c.vx,c.up===1)}
+  if(c.y<Y){c.y=Y;hit('vy',c.vy,c.up===0)} if(c.y>A-Y){c.y=A-Y;hit('vy',c.vy,c.up===2)}
+  if(c.d<.15){c.d=.15;hit('vd',c.vd,false)} if(c.d>T.depth-.16){c.d=T.depth-.16;hit('vd',c.vd,false)}
+
+  c.vs+=(-c.sq*160-c.vs*13)*dt;c.sq=clamp(c.sq+c.vs*dt,-.3,.25);c.ouch-=dt;
+  c.speed=c.slip?0:Math.hypot(flat?c.vx:c.vy,c.vd);c.step+=c.speed*dt*17;
+
+  // light and sleep
+  dark+=((lamp?0:1)-dark)*ease(5,dt);
+  c.sleep=clamp(c.sleep+((!lamp&&!touch&&!c.slip)?dt*.45:-dt*2.2),0,1);
+
+  // where he looks: your finger, something in the room, or you
+  let ly,lp;const E=T.eyeDist+c.d;
+  if(touch){ly=Math.atan2(touch.x-c.x,.35)*.8;lp=clamp((touch.y-c.y-.2)*1.3,-.8,.9)}
+  else if(c.speed>.12){ly=clamp(c.vx*2.6,-1,1);lp=0}
+  else if(idle.look&&!c.slip){[ly,lp]=idle.look}
+  else{ly=Math.atan2(eye.x-c.x,E);lp=Math.atan2(EY()-c.y-.2,E)}
+  c.yaw+=(ly-c.yaw)*ease(6,dt);c.pitch+=(lp-c.pitch)*ease(6,dt);c.by+=(ly*.5-c.by)*ease(3,dt);
+  c.blink-=dt;if(c.blink<-.13)c.blink=1.5+Math.random()*4;
+}
+
+/* ---------- drawing ---------- */
+const HEAD=[[-20,575],[-72,550],[-108,480],[-120,400],[-113,328],[-75,280],[-18,264],[45,271],[98,300],[118,360],[114,440],[90,505],[40,552]];
+function room(){
+  const D=T.depth,f=[P(-.5,0,0),P(.5,0,0),P(.5,A,0),P(-.5,A,0)],b=[P(-.5,0,D),P(.5,0,D),P(.5,A,D),P(-.5,A,D)];
+  g.fillStyle='#f3f3ef';g.fillRect(0,0,W,H);
+  poly([f[0],f[3],b[3],b[0]],`rgba(${INK},${clamp(.075-eye.x*.05,.02,.14)})`);
+  poly([f[1],f[2],b[2],b[1]],`rgba(${INK},${clamp(.075+eye.x*.05,.02,.14)})`);
+  poly([f[0],f[1],b[1],b[0]],`rgba(${INK},.07)`);poly([f[2],f[3],b[3],b[2]],`rgba(${INK},.04)`);
+  const l=P(0,A,.5);
+  const r=g.createRadialGradient(l[0],l[1],0,l[0],l[1],H*.8);r.addColorStop(0,`rgba(255,253,235,${.85*(1-dark)})`);r.addColorStop(1,'rgba(255,253,235,0)');
+  g.fillStyle=r;g.fillRect(0,0,W,H);
+  // pencil scallops of light on the back wall
+  const sc=[];for(let i=0;i<4;i++)for(let k=0;k<=6;k++){const u=k/6;sc.push(P(-.5+(i+u)/4,A-.25+Math.sin(u*Math.PI)*.17,D))}
+  for(let i=0;i<4;i++)ink(sc.slice(i*7,i*7+7),1.1,.5*(1-dark*.8),false,60+i,1);
+  const w=W*.012;
+  seg(b[0],b[1],w*.35,.6,11);seg(b[1],b[2],w*.55,.65,12);seg(b[2],b[3],w*.7,.85,13);seg(b[3],b[0],w*.55,.65,14);
+  seg(f[0],b[0],w*.7,.85,15);seg(f[1],b[1],w*.6,.8,16);seg(f[2],b[2],w*.45,.7,17);seg(f[3],b[3],w*.9,.85,18);
+  // ceiling light
+  const o=[];for(let i=0;i<12;i++){const a=i/12*6.283;o.push(P(Math.cos(a)*.13,A,.5+Math.sin(a)*.13))}
+  fill(o,lamp?'#fffdf0':'#8d8d8c');ink(o,1.6,.85,true,21,3);ink(o.map(p=>[mix(p[0],l[0],.2),mix(p[1],l[1],.25)]),1.2,.6,true,22,4);
+}
+function shadow(){
+  const U=UPS[c.up],gap=c.up===0?c.y-HH:c.up===2?A-c.y-HH:c.up===1?.5-c.x-HH:c.x+.5-HH;
+  const o=.16*clamp(1-gap*1.1,.25,1);
+  for(let k=0;k<6;k++){const r=.24*(1-k*.13)*(1+Math.max(0,gap)*.4),p=[];
+    for(let i=0;i<14;i++){const a=i/14*6.283,q=Math.cos(a)*r,e=clamp(c.d+Math.sin(a)*r*.62,0,T.depth);
+      p.push(c.up%2===0?P(clamp(c.x+q,-.5,.5),c.up?A:0,e):P(c.up===1?.5:-.5,clamp(c.y+q,0,A),e))}
+    fill(p,`rgba(${INK},${o})`)}
+}
+function creature(){
+  const p=P(c.x,c.y,c.d),s=p[2]*W*S, U=[Math.sin(c.rot),Math.cos(c.rot)];
+  // gravity in his own frame, so he leans against the tilt
+  const gl=G.x*U[1]-G.y*U[0], lean=clamp(-gl*.55,-.42,.42)*(c.ground?1:.3);
+  const rot=c.rot+lean, sleepy=c.sleep, crouch=sleepy*.1+(touch&&c.ground&&touch.y<.3&&pressed?.06:0);
+  const sy=1+c.sq-crouch+Math.sin(now*(sleepy>.5?1.6:2.6))*.012, sx=1-c.sq*.6+crouch*.5;
+  // feet stay planted
+  const fx=p[0]-U[0]*HH*p[2]*W, fy=p[1]+U[1]*HH*p[2]*W;
+  g.save();g.translate(fx,fy);g.rotate(rot);g.scale(s*sx,-s*sy);
+  const vy=Math.atan2(eye.x-c.x,T.eyeDist+c.d), body=c.by-vy, yaw=c.yaw-vy, vp=Math.atan2(EY()-c.y,T.eyeDist+c.d), pit=c.pitch-vp*.6;
+  const panic=c.slip||!c.ground&&c.fly<.3, flap=c.fly>.2||panic;
+  // legs
+  [-1,1].forEach((i,n)=>{
+    const ph=c.step+(n?Math.PI:0),mv=clamp(c.speed*5,0,1),up=Math.max(0,Math.sin(ph))*26*mv+c.fly*(12+Math.sin(now*14+n*2)*8),
+      sw=Math.cos(ph)*16*mv*Math.sign(c.vx||1)*clamp(Math.abs(c.vx)*4,.2,1)+(panic?Math.sin(now*22+n*3)*14:0),
+      x=i*Math.cos(body)*76+Math.sin(body)*i*-8,o=x+sw+(sleepy*i*22);
+    const leg=[[x-26,150],[x-26+sw*.4,80],[o-25,14+up],[o,up],[o+25,14+up],[x+26+sw*.4,80],[x+26,150]];
+    fill(leg,'#f0f0ec');ink(leg,n?15:12,.85,false,30+n);
+  });
+  // body
+  const B=[];for(let i=0;i<12;i++){const a=i/12*6.283;B.push([Math.cos(a)*124,222+Math.sin(a)*122])}
+  fill(B,'#f6f6f2');ink(B,15,.85,true,33);
+  // wings, one of which becomes a hand on the glass
+  const arms=[-1,1].map(i=>{
+    const a=[i*102*Math.cos(body*.8)+Math.sin(body)*30,298];
+    const beat=flap?Math.sin(now*(panic?34:48))*.75:Math.sin(now*2.6)*.04, an=(flap?.35:-1.02)+beat*(flap?1:1)-sleepy*.2;
+    let t=[a[0]+i*Math.cos(an)*128,a[1]+Math.sin(an)*128];return{i,a,t,palm:0}});
+  let contact=false;
+  const near=touch&&!c.slip&&c.d<.34&&c.up===0;
+  let R=arms[c.side>0?1:0];
+  if(touch){const mt=g.getTransform().inverse(),tp=mt.transformPoint(new DOMPoint(touch.px*dpr,touch.py*dpr));last=[tp.x,tp.y]}
+  if(last){let dx=last[0]-R.a[0],dy=last[1]-R.a[1],L=Math.hypot(dx,dy),q=Math.min(1,235/L);
+    const inReach=near&&L<330;c.reach+=((near?1:0)-c.reach)*.22;
+    const e=[R.a[0]+dx*q,R.a[1]+dy*q];R.t=[mix(R.t[0],e[0],c.reach),mix(R.t[1],e[1],c.reach)];
+    contact=inReach&&L*(1-q)<28&&c.reach>.8;R.palm=c.reach;if(c.reach<.02&&!touch)last=null}
+  const wing=(w,n)=>{const dx=w.t[0]-w.a[0],dy=w.t[1]-w.a[1],L=Math.hypot(dx,dy)||1,nx=-dy/L,ny=dx/L,k=26+w.palm*4;
+    const pt=(u,v)=>[w.a[0]+dx*u+nx*v,w.a[1]+dy*u+ny*v];
+    const q=[pt(0,0),pt(.3,k*.55),pt(.7,k),pt(.95,k*.7),pt(1.04,0),pt(.95,-k*.7),pt(.7,-k),pt(.3,-k*.55)];
+    fill(q,w.palm>.1?'#fbfbf8':'rgba(248,248,244,.9)');ink(q,6+w.palm*4,.85,true,36+n);
+    if(w.palm<.4)ink([pt(.08,0),pt(.5,3),pt(.9,0)],3.5,.5,false,39+n)};
+  arms.forEach((w,n)=>{if(w!==R||c.reach<.1)wing(w,n)});
+  // head
+  g.save();g.translate(0,290);g.rotate(-clamp(yaw*.1+(sleepy*.12),-.2,.2)+(panic?Math.sin(now*19)*.05:0));g.translate(yaw*10,-290-sleepy*16+pit*6);
+  fill(HEAD,'#f8f8f4');
+  g.save();trace(HEAD,true,0);g.clip();                       // chin shading, as in the sketch
+  for(let i=0;i<5;i++)ink([[-100,300-i*7],[-40,276-i*3],[40,282-i*3],[108,318-i*7]],16,.13,false,44+i);g.restore();
+  ink(HEAD,14,.88,true,41);
+  const shut=c.blink<0||sleepy>.55, hurt=c.ouch>0;
+  [-.62,.6].forEach((a,n)=>{const th=a+yaw;if(Math.abs(th)>1.45)return;
+    const x=Math.sin(th)*118,w=Math.max(.25,Math.cos(th*.85)),y=(n?462:448)+pit*52;
+    if(hurt){const k=n?-1:1;ink([[x-15*k*w,y+18],[x+13*k*w,y],[x-15*k*w,y-18]],9,1,false,50+n,2)}
+    else if(shut)ink([[x-17*w,y-6],[x,y-12],[x+17*w,y-6]],8,.95,false,50+n,2);
+    else{const h=(29+(panic?6:0)+c.reach*2)*(1-sleepy*.9);for(let k=0;k<3;k++){const q=(k-1)*9*w;ink([[x+q,y-h+9],[x+q,y+h-9]],19*w,.9,false,50+n*4+k,2)}}
+  });
+  if(Math.abs(yaw)<1.45){const x=Math.sin(yaw)*122,w=Math.cos(yaw*.85),y=430+pit*56;
+    if(panic||hurt){const q=[];for(let i=0;i<8;i++){const a=i/8*6.283;q.push([x+Math.cos(a)*10*w,y+Math.sin(a)*12])}fill(q,`rgb(${INK})`)}
+    else if(contact)ink([[x-15*w,y+3],[x,y-6],[x+15*w,y+3]],8,1,false,58,1);
+    else ink([[x-9*w,y],[x+9*w,y+2]],10,1,false,58,1)}
+  g.restore();
+  if(c.reach>=.1)wing(R,4);
+  g.restore();
+  if(contact&&!pressed){prints.push({x:touch.px,y:touch.py,t:0});navigator.vibrate?.(12);if(!met){met=true;note.style.opacity=0}}
+  pressed=contact;
+  if(contact&&prints.length){const q=prints[prints.length-1];q.x=touch.px;q.y=touch.py;q.t=0;q.on=true}
+}
+let last=null;
+function glass(dt){
+  prints=prints.filter(p=>p.t<5);
+  for(const p of prints){if(!(pressed&&p===prints[prints.length-1]))p.t+=dt;
+    const o=(1-p.t/5)*(pressed&&p===prints[prints.length-1]?.25:1),r=W*.1,h=g.createRadialGradient(p.x,p.y,r*.3,p.x,p.y,r*1.25);
+    h.addColorStop(0,`rgba(255,255,255,${.55*o})`);h.addColorStop(.7,`rgba(255,255,255,${.5*o})`);h.addColorStop(1,'rgba(255,255,255,0)');
+    g.fillStyle=h;g.beginPath();g.arc(p.x,p.y,r*1.25,0,7);g.fill()}
+  if(dark>.01){g.fillStyle=`rgba(22,23,34,${dark*.68})`;g.fillRect(0,0,W,H)}
+  // reflections drift against the tilt
+  const sh=-eye.x*W*.9;g.save();g.globalAlpha=.32-dark*.2;
+  [[.62,.13],[.8,.04]].forEach(([u,w])=>{const x=W*u+sh;poly([[x,0],[x+W*w,0],[x+W*w-H*.42,H],[x-H*.42,H]],'rgba(255,255,255,.55)')});g.restore();
+  g.globalAlpha=1-dark*.85;g.fillStyle=grain;const o=calm?0:boil*37%256;g.save();g.translate(-o,-o);g.fillRect(0,0,W+256,H+256);g.restore();g.globalAlpha=1;
+}
+
+/* ---------- loop ---------- */
+let now=0,prev=0;
+function frame(ms){
+  const dt=clamp((ms-prev)/1000,0,.05);prev=ms;step(dt);requestAnimationFrame(frame)}
+function step(dt){
+  now+=dt;const n=Math.ceil(dt/.0085)||1;for(let i=0;i<n;i++)sim(dt/n);
+  if(!calm)boil=Math.floor(now*7)%5;
+  g.setTransform(dpr,0,0,dpr,0,0);room();shadow();creature();glass(dt)}
+
+/* ---------- finger ---------- */
+const hover={x:0,y:0};
+function pos(e){const r=cv.getBoundingClientRect(),px=clamp(e.clientX-r.left,0,W),py=clamp(e.clientY-r.top,0,H);return{px,py,x:px/W-.5,y:(H-py)/W}}
+cv.addEventListener('pointerdown',e=>{const p=pos(e),l=P(0,A,.5);
+  if(Math.hypot(p.px-l[0],p.py-l[1])<Math.max(38,W*.11)){lamp=!lamp;return}
+  try{cv.setPointerCapture(e.pointerId)}catch{}
+  touch={...p,id:e.pointerId};note.style.opacity=0});
+cv.addEventListener('pointermove',e=>{const p=pos(e);if(touch&&e.pointerId===touch.id)Object.assign(touch,p);
+  if(e.pointerType==='mouse'&&!live){hover.x=p.x*.9;hover.y=(p.y-A/2)*.35}});
+for(const n of['pointerup','pointercancel'])cv.addEventListener(n,e=>{if(touch&&e.pointerId===touch.id){touch=null;idle.t=1.2;idle.x=c.x;idle.d=c.d;idle.look=null}});
+cv.addEventListener('pointerleave',()=>{hover.x=hover.y=0});
+cv.addEventListener('contextmenu',e=>e.preventDefault());cv.addEventListener('touchstart',e=>e.preventDefault(),{passive:false});
+
+/* ---------- arrow keys tip the box on a computer ---------- */
+const KEY={ArrowLeft:['tx',-.8],ArrowRight:['tx',.8],ArrowUp:['ty',.8],ArrowDown:['ty',-.8]};
+addEventListener('keydown',e=>{const k=KEY[e.key];if(k){tip[k[0]]=k[1];e.preventDefault()}});
+addEventListener('keyup',e=>{const k=KEY[e.key];if(k)tip[k[0]]=0});
+
+/* ---------- real phone motion ---------- */
+let ref=null,lean0=null,lastT=0;
+function onTilt(e){
+  if(e.beta==null||e.gamma==null)return;
+  const q=Math.PI/180,a=(e.alpha||0)*q,b=e.beta*q,k=e.gamma*q,sa=Math.sin(a),ca=Math.cos(a),sb=Math.sin(b),cb=Math.cos(b),sg=Math.sin(k),cg=Math.cos(k);
+  // columns of the phone's rotation: its right, up and out-of-the-screen directions in the world
+  const X=[ca*cg-sa*sb*sg,sa*cg+ca*sb*sg,-cb*sg],Y=[-sa*cb,ca*cb,sb],Z=[ca*sg+sa*sb*cg,sa*sg-ca*sb*cg,cb*cg];
+  if(!live){live=true;note.style.opacity=met?0:1}
+  const t=performance.now(),dt=clamp((t-lastT)/1000,0,.2);lastT=t;
+  // your head is where the screen was facing; it slowly re-centres so turning in your chair is fine
+  if(!ref)ref=[...Z];const f=ease(.07,dt);ref=ref.map((v,i)=>mix(v,Z[i],f));
+  const dot=(u,v)=>u[0]*v[0]+u[1]*v[1]+u[2]*v[2],o=(screen.orientation?.angle??window.orientation??0)*q,co=Math.cos(o),so=Math.sin(o);
+  const turn=(x,y)=>[co*x-so*y,so*x+co*y];
+  const n=Math.max(.35,dot(ref,Z)),v=turn(dot(ref,X)/n,dot(ref,Y)/n);
+  eye.tx=clamp(v[0]*T.eyeDist,-1.15,1.15);eye.ty=clamp(v[1]*T.eyeDist,-1.15,1.15);
+  // gravity; however you were holding it at the start counts as upright
+  const w=turn(-X[2],-Y[2]),z=-Z[2];
+  if(lean0===null)lean0=clamp(Math.atan2(-z,-w[1]),-.3,1.25);
+  const u=-w[1],d=-z,cl=Math.cos(lean0),sl=Math.sin(lean0);
+  // near upright, undo that lean by pitching the box; on its side, undo it relative to the glass instead
+  const m=Math.hypot(w[0],w[1])||1,p=Math.asin(clamp(d,-1,1))-lean0,s=clamp((Math.abs(w[0])-.25)/.4,0,1);
+  let x=mix(w[0],w[0]/m*Math.cos(p),s),y=mix(-(u*cl+d*sl),w[1]/m*Math.cos(p),s),e2=mix(d*cl-u*sl,Math.sin(p),s);
+  const L=Math.hypot(x,y,e2)||1;G.x=x/L;G.y=y/L;G.d=e2/L;
+}
+document.addEventListener('visibilitychange',()=>{ref=null;lean0=null;prev=performance.now()});
+const mb=$('motion'),DO=window.DeviceOrientationEvent;let perms=null,state='granted';
+let asked=false;const say=t=>{note.textContent=t;note.style.opacity=1;met=false};
+const BLOCKED='No motion in this app. Open me in Safari or Chrome.';
+function listen(){addEventListener('deviceorientation',onTilt);setTimeout(()=>{if(!live)say(BLOCKED)},1500)}
+// the first tap anywhere turns motion on
+mb.addEventListener('click',async()=>{if(asked)return;asked=true;
+  try{
+    if(perms&&state!=='granted'){await perms.request(['motion']);state=await perms.state('motion')}
+    if(DO?.requestPermission){const r=await DO.requestPermission();if(r!=='granted')throw 0}
+    mb.hidden=true;say('Put your finger on the glass');listen();
+    try{await document.documentElement.requestFullscreen?.();await screen.orientation?.lock?.('portrait')}catch{}
+  }catch{mb.hidden=true;say('Motion was not allowed. Reload and tap Allow.')}});
+(async()=>{
+  if(!DO||!matchMedia('(pointer:coarse)').matches)return;
+  if(window.claude?.use){try{perms=await claude.use('permissions');state=perms?await perms.state('motion'):'unavailable'}catch{state='unavailable'}
+    if(state==='unavailable'||state==='denied'){say(BLOCKED);return}}
+  if(state==='granted'&&!DO.requestPermission){listen();return}
+  say('Tap to pick up the box');mb.hidden=false;
+})();
+window.__box={c,G,step,eye,stop(){requestAnimationFrame=()=>{}}};
+requestAnimationFrame(frame);
+}
+</script>
+</body>
+</html>
