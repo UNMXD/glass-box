@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Creature in a glass box</title>
-<meta name="claude:search" content="A virtual pet prototype. The phone screen becomes a glass box with a small, fuzzy, two-eyed jumping spider inside, drawn like a charcoal sketch. Tilting the phone or moving your head changes the view into the room while he clings to the walls. A tap turns on his light. He ignores you at first and grows more curious each day, learning his name and coming to touch your finger through the glass.">
+<meta name="claude:search" content="A virtual pet prototype. The phone screen becomes a glass box with a small egg-headed charcoal creature living inside. Tilting the phone, or moving your head when the camera is allowed, changes the view into the room and sends the winged creature flying, and holding it straight or laying it flat lets it land and rest; touching the glass brings it over to press its hand against your finger. Hand-drawn pencil look, like a Tamagotchi in a 3D diorama.">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -26,35 +26,43 @@ canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none;displa
 </style>
 </head>
 <body>
-<div id="stage"><canvas id="c" role="img" aria-label="A small fuzzy jumping spider with two big eyes, in a glass box"></canvas>
+<div id="stage"><canvas id="c" role="img" aria-label="A small egg-headed creature standing in a glass box"></canvas>
 <div id="note" aria-live="polite">Tap to turn on his light</div></div>
 <button id="motion" aria-label="Turn on phone motion" hidden></button>
 
-<script src="ears.js?v=6"></script>
+<script src="ears.js?v=7"></script>
 <script>
 {
-const BUILD=6; // raise by one with every change
-const $=i=>document.getElementById(i), cv=$('c'), g=cv.getContext('2d'), stage=$('stage'), note=$('note');
+const BUILD=7; // raise by one with every change
+const $=i=>document.getElementById(i), cv=$('c'), stage=$('stage'), note=$('note');
+let g=cv.getContext('2d'); // whichever canvas is being drawn on
 const calm=matchMedia('(prefers-reduced-motion:reduce)').matches;
 const clamp=(v,a,b)=>v<a?a:v>b?b:v, mix=(a,b,t)=>a+(b-a)*t, ease=(r,dt)=>1-Math.exp(-r*dt);
 
 /* ---------- tuning: change these to change the feel ---------- */
 const T={
   depth:1.7,       // how deep the room is, in screen widths
-  predict:.022     // seconds to look ahead, to hide sensor and screen lag
+  blur:6.5,        // how soft the back wall gets (1 is sharp)
+  predict:.022,    // seconds to look ahead, to hide sensor and screen lag
+  land:14,         // hold it within this many degrees of straight and he lands
+  takeoff:23,      // tip it past this and he takes off
+  settle:.45,      // seconds of holding straight before he comes down
+  carry:.75,       // how much he stays put in the air while the box turns around him
+  walk:.45, hurry:1.25
 };
-const S=.8/575, PAPER='#e9e9e4', INK='29,28,30';
+const S=.8/575, HH=.40, HW=.17, PAPER='#e9e9e4', INK='29,28,30';
 
 /* ---------- size ---------- */
 // lens.E: real distance from your eyes to the glass, in screen widths (the camera measures it)
-const lens={E:5.2,mm:65};
+const lens={E:5.2,want:5.2,mm:65};
 let W=1,H=1,A=2,dpr=1,grain;
+let sharp=2,sharpAt=0;
 let spin=0; // degrees the page was rotated by the phone; the box is turned back by the same amount
 const phone=matchMedia('(pointer:coarse)').matches, pageTurn=()=>screen.orientation?.angle??window.orientation??0;
 function size(){
   const w=innerWidth,h=innerHeight;spin=phone&&w>h?(pageTurn()||90):0;
   if(phone){const a=Math.min(w,h),b=Math.max(w,h);stage.style.cssText=`inset:auto;margin:0;left:50%;top:50%;width:${spin?a:w}px;height:${spin?b:h}px;transform:translate(-50%,-50%) rotate(${-spin}deg)`}
-  dpr=Math.min(devicePixelRatio||1,2);W=Math.max(1,stage.offsetWidth);H=Math.max(1,stage.offsetHeight);A=H/W;lens.mm=phone?W*.1656:65;
+  dpr=Math.min(devicePixelRatio||1,sharp);W=Math.max(1,stage.offsetWidth);H=Math.max(1,stage.offsetHeight);A=H/W;lens.mm=phone?W*.1656:65;
   if(cv.width!==Math.round(W*dpr)||cv.height!==Math.round(H*dpr)){cv.width=Math.round(W*dpr);cv.height=Math.round(H*dpr)}
 }
 addEventListener('resize',size);addEventListener('orientationchange',()=>setTimeout(size,60));
@@ -66,7 +74,7 @@ new ResizeObserver(size).observe(stage); size();
 }
 
 /* ---------- the window: your eye moves, the glass stays put ---------- */
-const eye={x:0,y:0,tx:0,ty:0,vx:0,vy:0,at:0};
+const eye={x:0,y:0,tx:0,ty:0,vx:0,vy:0,at:0,mx:0,my:0}; // t: latest reading, v: its speed, m: speed of the view itself
 const EY=()=>A*.5+eye.y;
 function P(x,y,d){const t=lens.E/(lens.E+d);return[(eye.x+(x-eye.x)*t+.5)*W,H-(EY()+(y-EY())*t)*W,t]}
 
@@ -90,26 +98,16 @@ function poly(pts,c){g.beginPath();pts.forEach((p,i)=>i?g.lineTo(p[0],p[1]):g.mo
 function seg(a,b,w,o,id){const m=[];for(let i=0;i<=5;i++)m.push([mix(a[0],b[0],i/5),mix(a[1],b[1],i/5)]);ink(m,w,o,false,id,1.6)}
 
 /* ---------- creature state ---------- */
-const c={surf:4,p:.12,q:1.5,tp:.12,tq:1.5,x:.12,y:1.5,d:1.5,run:.6,v:0,va:0,vb:0,dash:0,wait:2.5,jump:null,air:0,gaze:[2.3,0],
-  rot:0,vr:0,k:1,sq:0,vs:0,hx:0,hy:0,yaw:2.2,pitch:0,by:1.5,step:0,speed:0,goal:0,pg:0,startle:0,sleep:1,blink:2,
-  held:0,told:false,near:false,brave:false,time:0,reach:0,side:1,wave:0,heed:0,tilt:1};
+const c={x:.05,y:HH,d:1.15,vx:0,vy:0,vd:0,rot:0,vr:0,sq:0,vs:0,yaw:0,pitch:0,by:0,step:0,ground:true,
+  reach:0,side:1,startle:0,sleep:1,rest:0,blink:2,fly:0,held:0,told:false,time:0,yaw0:0,speed:0,goal:0,pg:0,level:0,down:true,surf:0,tilted:0,va:0,back:false,flatFor:0,fs:1,bank:0,wave:0,heed:0,tilt:1};
 // the four sides he can stand on besides the back wall, by the angle that is "up" from each
 const side=a=>{const u=[Math.round(Math.sin(a)),Math.round(Math.cos(a))],t=[u[1],-u[0]];return{a,u,t,hu:Math.abs(u[0])*.5+Math.abs(u[1])*A/2,ht:Math.abs(u[1])*.5+Math.abs(u[0])*A/2}};
 const over=(q,x,y)=>x*q.u[0]+(y-A/2)*q.u[1]+q.hu, along=(q,x,y)=>x*q.t[0]+(y-A/2)*q.t[1];
 const spot=(q,n,a)=>[q.u[0]*(n-q.hu)+q.t[0]*a,A/2+q.u[1]*(n-q.hu)+q.t[1]*a];
 let walking=false;
 const G={x:0,y:-1,d:0,f:0}, tip={x:0,y:0,tx:0,ty:0};
-let live=false, touch=null, lamp=false, dark=1, prints=[], pressed=false, met=false;
+let live=false, touch=null, lamp=false, dark=1, prints=[], idle={x:0,y:1.05,a:.05,d:1.15,t:3,look:[2.3,0]}, pressed=false, met=false;
 const angDiff=(a,b)=>Math.atan2(Math.sin(a-b),Math.cos(a-b));
-
-/* ---------- where he can cling: 0 floor, 1 left wall, 2 ceiling, 3 right wall, 4 back wall, 5 the glass ---------- */
-const RISE=.17; // his middle, above whatever he is standing on
-const D=()=>T.depth, flatOn=s=>s>3;
-const place=(s,p,q)=>s<4?[...spot(side(s*Math.PI/2),RISE,p),q]:[p,q,s===4?D()-RISE*.8:RISE*.55];
-const outOf=s=>s<4?[...side(s*Math.PI/2).u,0]:[0,0,s===4?-1:1];
-const room_=s=>s<4?[side(s*Math.PI/2).ht-.24,.3,D()-.28]:[.24,.3,A-.3];
-const keep=(s,p,q)=>{const r=room_(s);return[clamp(p,-r[0],r[0]),clamp(q,r[1],r[2])]};
-const R_=(a,b)=>a+Math.random()*(b-a);
 
 /* ---------- how well he knows you: grows a little each day you show up, and is kept on this phone ---------- */
 const fast=location.hash==='#fast', friend=location.hash==='#friend'; // for testing: a day every minute, or already friends
@@ -124,103 +122,124 @@ reckon();
 // what each level of trust unlocks
 const NOTICE=.1, NEARER=.25, TOUCH=.45;
 
-function walkTo(p,q,run){[c.tp,c.tq]=keep(c.surf,p,q);c.run=run}
-function leap(s,p,q){ // crouch, wiggle, spring, trailing a line of silk
-  if(c.jump)return;[p,q]=keep(s,p,q);c.jump={t:-(.22+.2*Math.random()),from:[c.x,c.y,c.d],to:place(s,p,q),s,p,q,a:outOf(c.surf),b:outOf(s)};
-  c.jump.time=.24+.2*Math.hypot(...c.jump.to.map((v,i)=>v-c.jump.from[i]));c.tp=c.p;c.tq=c.q}
-function choose(){
-  const r=Math.random(),shy=1-trust,sleepyNow=dark>.5;
-  c.wait=sleepyNow?R_(3,8):R_(1,3.8)*(1+shy*.7);
-  if(sleepyNow)return;
-  // shy: looks anywhere but at you, often with his back turned. Curious: keeps looking up at you
-  c.gaze=Math.random()<trust*.95?null:Math.random()<shy*.55?[(Math.random()<.5?-1:1)*R_(1.9,2.9),R_(-.2,.3)]:[R_(-1.2,1.2),R_(-.5,.6)];
-  if(r<.42){const k=R_(.15,.5),a=R_(0,6.28);walkTo(c.p+Math.cos(a)*k,c.q+Math.sin(a)*k,R_(.5,.95))}
-  else if(r<.72){
-    const seen=live&&face.ref&&performance.now()-face.at<1500;
-    let s=Math.random()<trust*(seen?.42:.2)&&c.surf!==5?5:[0,1,2,3,4,4][Math.floor(Math.random()*6)];
-    if(s===5&&trust<TOUCH)s=4;
-    const z=room_(s);leap(s,R_(-z[0],z[0]),s<4?mix(z[1],z[2],clamp(R_(0,.7)+shy*.5,0,1)):R_(z[1],z[2]))}
-}
+const R_=(a,b)=>a+Math.random()*(b-a);
+
 function sim(dt){
   // stand-in tilt for a computer: mouse to look, arrow keys to tip
   if(!live){tip.x+=(tip.tx-tip.x)*ease(9,dt);tip.y+=(tip.ty-tip.y)*ease(9,dt);
-    const r=tip.x*1.15,p=tip.y*.8;G.x=Math.sin(r)*Math.cos(p);G.y=-Math.cos(r)*Math.cos(p);G.d=Math.sin(p);
+    const r=tip.x*1.15,p=tip.y*.8;G.x=Math.sin(r)*Math.cos(p);G.y=-Math.cos(r)*Math.cos(p);G.d=Math.sin(p);G.f=tip.y>0?Math.sin(tip.y*1.55):0;
     eye.tx=hover.x+tip.x*1.6;eye.ty=hover.y+tip.y*1.3}
-  // follow the phone: steady when it is still, instant when it moves
-  const ox=eye.x,sp=Math.hypot(eye.vx,eye.vy),age=(performance.now()-eye.at)/1000,go=live&&age<.1&&sp>.25?T.predict:0;
-  const f=ease((22+sp*55)*(walking?.6:1),dt);eye.x+=(eye.tx+eye.vx*go-eye.x)*f;eye.y+=(eye.ty+eye.vy*go-eye.y)*f;
+  // follow the phone. Readings arrive unevenly, so work out where it is at this exact moment, then glide there:
+  // the view has its own momentum, which hides sensor noise without falling behind a steady turn
+  const ox=eye.x,oy=eye.y,sp=Math.hypot(eye.vx,eye.vy),age=live?clamp((performance.now()-eye.at)/1000,0,.05):0,sure=clamp((sp-.15)/1.2,0,1),ahead=(age+T.predict)*sure;
+  const stiff=(live?mix(18,46,clamp(sp/3.5,0,1)):18)*(walking?.8:1),gx=eye.tx+eye.vx*ahead,gy=eye.ty+eye.vy*ahead;
+  eye.mx+=(stiff*stiff*(gx-eye.x)+2*stiff*(eye.vx*sure-eye.mx))*dt;eye.my+=(stiff*stiff*(gy-eye.y)+2*stiff*(eye.vy*sure-eye.my))*dt;
+  eye.x+=eye.mx*dt;eye.y+=eye.my*dt;lens.E+=(lens.want-lens.E)*ease(1.6,dt);
 
   // which way is really up, seen from inside the box
-  if(Math.hypot(G.x,G.y)>.3)c.goal=Math.atan2(-G.x,-G.y);
+  const m=Math.hypot(G.x,G.y),deg=Math.PI/180;if(m>.3)c.goal=Math.atan2(-G.x,-G.y);
   const turn=angDiff(c.goal,c.pg);c.pg=c.goal;
-  if(Math.abs(turn)/dt>7||Math.abs(eye.x-ox)/dt>14){if(c.startle<=0)c.vs-=1.2;c.startle=.6} // a jolt: he flattens and grips
+  if(!c.down)c.surf=Math.round(c.goal/(90*deg))*90*deg;
+  const lim=(c.down?T.takeoff:T.land)*deg,off=Math.abs(angDiff(c.goal,c.surf));
+  let ok=m>.3&&off<lim&&Math.abs(G.d)<Math.sin(lim)*1.25;
+  // a bump while you walk is not a tilt: it has to last a moment, unless it is a big one
+  c.tilted=ok?0:c.tilted+dt;if(c.down&&!ok&&c.tilted<.16&&off<40*deg)ok=true;
+  const q0=side(c.surf);
+  // laid flat, the back wall is the floor and you are looking down at him
+  const flat=G.f>(c.back?.9:.955);c.flatFor=flat?c.flatFor+dt:0;
+  c.level=ok&&!flat?c.level+dt:0;
+  const k0=clamp((G.f-.87)/.1,0,1);c.fs+=(1-.58*k0*k0*(3-2*k0)-c.fs)*ease(14,dt);
+
+  // finger: pick the nearer hand and the spot to hover or stand so it lands on your fingertip
+  let to=null;const awake=lamp&&c.sleep<.35;
+  if(awake){c.time+=dt;if(c.time>20){c.time=0;if(!live||face.ref)earn(.25)}}
+  // how much he cares about your finger depends on how well he knows you
+  if(touch&&awake){c.held+=dt;if(c.held>mix(1.6,.05,trust)&&!c.told){c.told=true;earn(.35)}}else{c.held=0;c.told=false}
+  c.cares=c.told?(trust>=TOUCH?3:trust>=NEARER?2:trust>=NOTICE?1:0):0;
+  if(c.cares===2){idle.x=clamp(touch.x*.7,-.25,.25);idle.a=idle.x;idle.y=clamp(touch.y,.6,A-.6);idle.d=.62;idle.t=2} // comes for a closer look, not to the glass
+  if(c.cares===3){
+    const U=[Math.sin(c.rot),Math.cos(c.rot)],lx=(touch.x-c.x)*U[1]-(touch.y-c.y)*U[0];
+    if(!pressed&&Math.abs(lx)>.08)c.side=lx>0?1:-1;
+    if(Math.abs(c.goal)<.4){if(touch.x>.2)c.side=1;else if(touch.x<-.2)c.side=-1}
+    const a=c.side*.2,b=.1;to={x:touch.x-(a*U[1]+b*U[0]),y:touch.y-(-a*U[0]+b*U[1]),d:.18};
+  }
+  const wasDown=c.down;
+  c.down=ok&&!flat&&(wasDown||c.level>T.settle)&&!(to&&over(q0,to.x,to.y)>HH+.07);
+  const wasBack=c.back;c.back=flat&&c.flatFor>T.settle&&!to;
+  if(wasBack&&!c.back){c.vd-=.5;c.ground=false}
+  if(c.back&&!wasBack){c.ground=false;idle.x=clamp(c.x,-.28,.28);idle.y=clamp(c.y,.4,A-.45);idle.t=1.5}
+  if(wasDown&&!c.down){c.vx+=q0.u[0]*.35;c.vy+=q0.u[1]*.35;c.ground=false}
+  if(c.down&&!wasDown){idle.a=along(q0,c.x,c.y);idle.d=c.d;idle.t=2}
+  c.fly+=(((c.down||c.back)&&c.ground?0:1)-c.fly)*ease(12,dt);
+
+  idle.t-=dt;
+  if(idle.t<0&&c.sleep<.3){const r=Math.random;
+    if(c.back){idle.t=2.5+r()*5;if(r()<.6){idle.x=(r()-.5)*.55;idle.y=.4+r()*(A-.85)}}
+    else if(c.down){idle.t=3+r()*6;if(r()<.5){idle.a=(r()-.5)*2*(q0.ht-.2);idle.d=.2+r()*(T.depth-.4)}}
+    else{idle.t=.9+r()*2.2;idle.x=(r()-.5)*.55;idle.y=.6+r()*(A-1.15);idle.d=.22+r()*(T.depth-.45)}
+    // a stranger gets his back, or a glance at nothing. A friend gets looked at
+    idle.look=r()<.15+trust*.85?null:r()<(1-trust)*.6?[(r()<.5?-1:1)*R_(1.9,2.8),0]:[(r()-.5)*2.2,(r()-.4)*.9];
+    if(trust<TOUCH)idle.d=Math.max(idle.d,mix(1,.3,trust/TOUCH))}
+
+  if(c.back){
+    const dx=idle.x-c.x,dy=idle.y-c.y,L=Math.hypot(dx,dy),run=c.ground?(L>.015&&c.sleep<.3?Math.min(T.walk,L*6)/L:0):.8,e=ease(c.ground?12:5,dt),gap=T.depth-.16-c.d;
+    c.vx+=(dx*run-c.vx)*e;c.vy+=(dy*run-c.vy)*e;if(!c.ground)c.vd+=(clamp(gap*2.6,.12,1.2)-c.vd)*ease(9,dt);
+    if(gap<.004){if(!c.ground){c.vs-=1.5;c.ground=true}c.vd=0}
+  }else if(!c.down){
+    // the box turns around him while he holds his place in the air
+    const q=turn*T.carry,x=c.x,y=c.y-A/2;c.x=x*Math.cos(q)+y*Math.sin(q);c.y=A/2-x*Math.sin(q)+y*Math.cos(q);
+    c.vx-=(eye.x-ox)*.25;c.vy-=(eye.y-oy)*.25;
+    const t=to||{x:idle.x+Math.sin(now*1.3)*.05,y:idle.y+Math.sin(now*2.1)*.06,d:idle.d},K=to?46:7,D=to?11:4;
+    c.vx+=((t.x-c.x)*K-c.vx*D)*dt;c.vy+=((t.y-c.y)*K-c.vy*D+Math.sin(now*7)*.25)*dt;c.vd+=((t.d-c.d)*K-c.vd*D)*dt;
+    c.ground=false;
+  }else{
+    const m1=q0.ht-HW,here=along(q0,c.x,c.y),tall=over(q0,c.x,c.y),ta=clamp(to?along(q0,to.x,to.y):idle.a,-m1,m1),td=to?to.d:idle.d,da=ta-here,dd=td-c.d,L=Math.hypot(da,dd);
+    const run=c.ground?(L>.015&&c.sleep<.3?Math.min(to?T.hurry:T.walk,L*6)/L:0):.8,e=ease(c.ground?12:5,dt);
+    let va=c.vx*q0.t[0]+c.vy*q0.t[1],vn=c.vx*q0.u[0]+c.vy*q0.u[1];
+    va+=(da*run-va)*e;c.vd+=(dd*run-c.vd)*e;
+    if(!c.ground)vn+=(-clamp((tall-HH)*2.6,.16,1.5)-vn)*ease(9,dt);
+    c.vx=va*q0.t[0]+vn*q0.u[0];c.vy=va*q0.t[1]+vn*q0.u[1];
+  }
+  c.x+=c.vx*dt;c.y+=c.vy*dt;c.d+=c.vd*dt;
+
+  // he turns upright right away, with a little overshoot, and banks into a move
+  c.bank+=((c.down||c.back&&c.ground?0:clamp((c.vx*Math.cos(c.goal)-c.vy*Math.sin(c.goal))*.32,-.4,.4))-c.bank)*ease(9,dt);
+  c.vr+=(angDiff(c.down?c.surf:c.goal,c.rot)*420-c.vr*30)*dt;c.rot+=c.vr*dt;
+  if(Math.abs(turn)/dt>7||Math.abs(eye.x-ox)/dt>14)c.startle=.5;
   c.startle-=dt;
 
-  // light: he sleeps in the dark, and takes a moment to come round when you turn it on
-  dark+=((lamp?0:1)-dark)*ease(7,dt);
-  c.sleep=clamp(c.sleep+(!lamp&&!c.jump?dt*.4:-dt*mix(.45,1.3,trust)),0,1);
-  const awake=c.sleep<.35&&lamp;
-  if(awake){c.time+=dt;if(c.time>20){c.time=0;if(!live||face.ref)earn(.25)}}
+  const s=Math.abs(Math.sin(c.rot)),k=Math.abs(Math.cos(c.rot)),X=s*HH+k*HW,Y=k*HH+s*HW,hit=v=>Math.abs(v)>.3?-v*.3:0;
+  if(c.x<-.5+X){c.x=-.5+X;if(c.vx<0)c.vx=hit(c.vx)} if(c.x>.5-X){c.x=.5-X;if(c.vx>0)c.vx=hit(c.vx)}
+  if(c.y>A-Y){c.y=A-Y;if(c.vy>0)c.vy=hit(c.vy)}
+  if(c.y<Y){c.y=Y;if(c.vy<0)c.vy=hit(c.vy)}
+  if(c.down){const n=over(q0,c.x,c.y);if(c.ground||n<HH+.004){
+    if(!c.ground){c.vs-=1.7;c.ground=true}
+    [c.x,c.y]=spot(q0,HH,along(q0,c.x,c.y));const va=c.vx*q0.t[0]+c.vy*q0.t[1];c.vx=va*q0.t[0];c.vy=va*q0.t[1]}}
+  c.va=c.vx*Math.cos(c.rot)-c.vy*Math.sin(c.rot);
+  if(c.d<.15){c.d=.15;if(c.vd<0)c.vd=0} if(c.d>T.depth-.16){c.d=T.depth-.16;if(c.vd>0)c.vd=0}
 
-  // your finger. How much he cares depends on how well he knows you
-  let want=null;
-  if(touch&&awake){
-    c.held+=dt;const slow=mix(1.6,.12,trust);
-    if(c.held>slow){
-      if(!c.told){c.told=true;earn(.35)}
-      if(trust>=TOUCH||c.brave){
-        c.side=touch.x>.06?1:touch.x<-.06?-1:c.side;const u=Math.sin(c.rot),v=Math.cos(c.rot),a=c.side*.27,b=.1;
-        want=keep(5,touch.x-(a*v+b*u),touch.y-(-a*u+b*v));
-        if(c.surf!==5&&!c.jump)leap(5,...want);else if(!c.jump)walkTo(...want,1.7);
-        c.wait=R_(1.5,3.5);
-      }else if(trust>=NEARER&&!c.jump&&!c.near){c.near=true;c.wait=R_(3,5); // comes for a closer look, but not to the glass
-        const s=touch.y<A*.3?0:touch.x<0?1:3;leap(s,s?along(side(s*Math.PI/2),0,touch.y):touch.x,.42)}
-      else if(trust>=NOTICE)c.wait=Math.max(c.wait,1.2);
-    }
-  }else{c.held=0;c.told=false;c.near=false}
+  c.vs+=(-c.sq*160-c.vs*13)*dt;c.sq=clamp(c.sq+c.vs*dt,-.3,.25);
+  c.speed=c.ground?Math.hypot(c.vx,c.vy,c.vd):0;c.step+=c.speed*dt*17;
+  // sits down to rest once he has been left alone for a bit
+  const calmNow=c.ground&&!c.cares&&c.speed<.03&&Math.max(c.level,c.flatFor)>2.5;c.rest+=((calmNow?1:0)-c.rest)*ease(calmNow?1.6:7,dt);
 
-  if(awake&&!want&&c.heed<=0&&c.wave<=0){c.wait-=dt;if(c.wait<0&&!c.jump)choose()}
+  // light and sleep
+  dark+=((lamp?0:1)-dark)*ease(5,dt);
+  c.sleep=clamp(c.sleep+(!lamp?(c.ground?dt*.45:0):-dt*mix(.5,1.6,trust)),0,1);
 
-  const ax=c.x,ay=c.y,ad=c.d;
-  if(c.jump){const j=c.jump;j.t+=dt;
-    if(j.t<0){c.sq+=(-.17+Math.sin(j.t*55)*.03-c.sq)*ease(20,dt);c.air=0}
-    else{if(!j.gone){j.gone=true;c.surf=j.s;c.vs=1.6;silk={a:[...j.from],n:j.a,t:0}}
-      const k=Math.min(1,j.t/j.time),bow=Math.sin(k*Math.PI)*.2;c.air=Math.sin(k*Math.PI);
-      [c.x,c.y,c.d]=j.from.map((v,i)=>mix(v,j.to[i],k)+(j.a[i]+j.b[i])*.5*bow);
-      if(k>=1){c.p=c.tp=j.p;c.q=c.tq=j.q;c.jump=null;c.air=0;c.vs-=2;if(c.surf===5)navigator.vibrate?.(10)}}
-  }else{
-    // short quick runs with stops, the way jumping spiders move
-    const dp=c.tp-c.p,dq=c.tq-c.q,L=Math.hypot(dp,dq);c.dash-=dt;if(c.dash<-.16&&!want)c.dash=R_(.18,.45);
-    const v=L>.012&&awake&&(want||c.dash>0)?Math.min(c.run,L*9):0;c.v+=(v-c.v)*ease(22,dt);
-    if(L>1e-4){const s=Math.min(1,c.v*dt/L);c.p+=dp*s;c.q+=dq*s}
-    [c.p,c.q]=keep(c.surf,c.p,c.q);[c.x,c.y,c.d]=place(c.surf,c.p,c.q);
-  }
-  c.speed=c.jump?0:Math.hypot(c.x-ax,c.y-ay,c.d-ad)/dt;c.step+=c.speed*dt*34;
-  c.va+=((c.x-ax)/dt-c.va)*ease(10,dt);c.vb+=((c.y-ay)/dt-c.vb)*ease(10,dt);
-
-  // he stands out from a side wall, but on the back wall and the glass he keeps the right way up
-  const face_=flatOn(c.surf);c.k+=((face_?1:0)-c.k)*ease(11,dt);
-  c.vr+=(angDiff(face_?c.goal:side(c.surf*Math.PI/2).a,c.rot)*170-c.vr*21)*dt;c.rot+=c.vr*dt;
-  // his weight hangs from his legs as you tip the box
-  const u=Math.sin(c.rot),w=Math.cos(c.rot);c.hx+=((G.x*w-G.y*u)*20-c.hx)*ease(9,dt);c.hy+=((G.x*u+G.y*w)*14-c.hy)*ease(9,dt);
-  if(!(c.jump&&c.jump.t<0)){c.vs+=(-c.sq*190-c.vs*14)*dt;c.sq=clamp(c.sq+c.vs*dt,-.3,.25)}
-
-  // where he looks: your finger, where he is going, something in the room, or you
-  let ly,lp,own=false;const E=lens.E+c.d;
-  if(touch&&awake&&c.held>.15&&trust>=NOTICE){ly=Math.atan2(touch.x-c.x,.4)*.8;lp=clamp((touch.y-c.y)*1.1,-.8,.8)}
-  else if(c.heed>0||c.wave>0){ly=Math.atan2(eye.x-c.x,E);lp=Math.atan2(EY()-c.y,E)}
-  else if(c.jump&&c.jump.t<0){ly=clamp((c.jump.to[0]-c.x)*1.6,-1.1,1.1);lp=clamp((c.jump.to[1]-c.y)*1.1,-.7,.7)}
-  else if(c.speed>.15){ly=clamp(c.va*1.4,-1,1);lp=clamp(c.vb*1.2,-.7,.7)}
-  else if(c.gaze){[ly,lp]=c.gaze;own=true}
-  else{ly=Math.atan2(eye.x-c.x,E);lp=Math.atan2(EY()-c.y,E)}
-  if(!own)[ly,lp]=[ly*w-lp*u,ly*u+lp*w];
-  c.yaw+=(ly-c.yaw)*ease(7,dt);c.pitch+=(lp-c.pitch)*ease(7,dt);c.by+=(ly*.75-c.by)*ease(4,dt);
-  c.wave-=dt;c.heed-=dt;c.blink-=dt;if(c.blink<-.12)c.blink=R_(2,6);
-  if(silk){silk.t+=dt;if(silk.t>2.4)silk=null}
+  // where he looks: your finger, something in the room, or you
+  let ly,lp;const E=lens.E+c.d;
+  if(touch&&c.cares){ly=Math.atan2(touch.x-c.x,.35)*.8;lp=clamp((touch.y-c.y-.2)*1.3,-.8,.9)}
+  else if(c.speed>.12){ly=clamp(c.vx*2.6,-1,1);lp=clamp(c.vy*2.6,-.8,.8)}
+  else if(idle.look&&c.heed<=0&&c.wave<=0){[ly,lp]=idle.look}
+  else{ly=Math.atan2(eye.x-c.x,E);lp=Math.atan2(EY()-c.y-.2,E)}
+  if(!(idle.look&&c.heed<=0&&c.wave<=0)||touch&&c.cares){const u=Math.sin(c.rot),w=Math.cos(c.rot);[ly,lp]=[ly*w-lp*u,ly*u+lp*w]}
+  c.yaw+=(ly-c.yaw)*ease(6,dt);c.pitch+=(lp-c.pitch)*ease(6,dt);c.by+=(ly*.5-c.by)*ease(3,dt);
+  c.wave-=dt;c.heed-=dt;c.blink-=dt;if(c.blink<-.13)c.blink=1.5+Math.random()*4;
 }
-let silk=null;
 
 /* ---------- drawing ---------- */
+const HEAD=[[-20,575],[-72,550],[-108,480],[-120,400],[-113,328],[-75,280],[-18,264],[45,271],[98,300],[118,360],[114,440],[90,505],[40,552]];
 function room(){
   boil=0; // the room is steady, so all of its movement comes from your hand
   const D=T.depth,f=[P(-.5,0,0),P(.5,0,0),P(.5,A,0),P(-.5,A,0)],b=[P(-.5,0,D),P(.5,0,D),P(.5,A,D),P(-.5,A,D)];
@@ -241,119 +260,138 @@ function room(){
   const o=[];for(let i=0;i<12;i++){const a=i/12*6.283;o.push(P(Math.cos(a)*.13,A,.5+Math.sin(a)*.13))}
   fill(o,lamp?'#fffdf0':'#8d8d8c');ink(o,1.6,.85,true,21,3);ink(o.map(p=>[mix(p[0],l[0],.2),mix(p[1],l[1],.25)]),1.2,.6,true,22,4);
 }
-function shadow(){
-  if(c.surf===5&&!c.jump)return;
-  const gap=c.jump&&c.jump.gone?c.air:0,o=.15*(1-gap*.6),s=c.surf===5?4:c.surf,q=s<4?side(s*Math.PI/2):null,a=q&&along(q,c.x,c.y);
-  for(let i=0;i<6;i++){const r=.23*(1-i*.13)*(1+gap*.3),v=[];for(let j=0;j<14;j++){const t=j/14*6.283,m=Math.cos(t)*r,n=Math.sin(t)*r;
-    v.push(q?P(...spot(q,0,clamp(a+m,-q.ht,q.ht)),clamp(c.d+n*.6,0,D())):P(clamp(c.x+m,-.5,.5),clamp(c.y-.03+n,0,A),D()))}fill(v,`rgba(${INK},${o})`)}
+function shadow(){ // always on whichever side is underneath him, sliding from one to the next as you turn the box
+  const k=(1-c.fs)/.58;
+  const cast=(gap,op,at)=>{const o=op*clamp(1-gap*.75,.22,1);if(o<.004)return;
+    for(let i=0;i<6;i++){const r=.24*(1-i*.13)*(1+gap*.3),q=[];for(let j=0;j<14;j++){const a=j/14*6.283;q.push(at(Math.cos(a)*r,Math.sin(a)*r))}
+      fill(q,`rgba(${INK},${o})`)}};
+  for(let i=0;i<4;i++){const q=side(i*Math.PI/2),w=Math.max(0,Math.cos(angDiff(c.goal,q.a)))**3*(1-k);if(w<.03)continue;
+    const a=along(q,c.x,c.y);cast(Math.max(0,over(q,c.x,c.y)-HH),.17*w,(u,v)=>P(...spot(q,0,clamp(a+u,-q.ht,q.ht)),clamp(c.d+v*.62,0,T.depth)))}
+  cast(Math.max(0,T.depth-.16-c.d),.15*k,(u,v)=>P(clamp(c.x+u*1.05,-.5,.5),clamp(c.y-.1+v,0,A),T.depth));
 }
-function thread(){ // the safety line he leaves behind on a jump
-  if(!silk)return;const a=silk.a.map((v,i)=>v-silk.n[i]*RISE),b=[c.x,c.y,c.d],v=[],sag=.03+silk.t*.05;
-  for(let i=0;i<=8;i++){const k=i/8,h=Math.sin(k*Math.PI)*sag;v.push(P(mix(a[0],b[0],k)+G.x*h,mix(a[1],b[1],k)+G.y*h,mix(a[2],b[2],k)))}
-  g.strokeStyle=`rgba(${INK},${.45*clamp(2.4-silk.t,0,1)})`;g.lineWidth=1;g.beginPath();v.forEach((p,i)=>i?g.lineTo(p[0],p[1]):g.moveTo(p[0],p[1]));g.stroke()}
-// short soft hairs around an oval
-function fuzz(x,y,rx,ry,n,id,len,w=4,o=.55){seed=id*7919+11;for(let i=0;i<4;i++)rnd();g.beginPath();
-  for(let i=0;i<n;i++){const a=(i+rnd())/n*6.283,l=len*(1+rnd()),t=a+rnd()*.5;g.moveTo(x+Math.cos(a)*rx,y+Math.sin(a)*ry);g.lineTo(x+Math.cos(a)*rx+Math.cos(t)*l,y+Math.sin(a)*ry+Math.sin(t)*l-2)}
-  g.strokeStyle=`rgba(${INK},${o})`;g.lineWidth=w;g.lineCap='round';g.stroke()}
-const oval=(x,y,rx,ry,n=14)=>Array.from({length:n},(_,i)=>[x+Math.cos(i/n*6.283)*rx,y+Math.sin(i/n*6.283)*ry]);
-let last=null,shine=[];
 function creature(){
   boil=frameNo;
-  const p=P(c.x,c.y,c.d),s=p[2]*W*S,k=c.k,U=[Math.sin(c.rot),Math.cos(c.rot)],base=-RISE/S*(1-k);
-  const v1=Math.atan2(eye.x-c.x,lens.E+c.d),v2=Math.atan2(EY()-c.y,lens.E+c.d),vy=v1*U[1]-v2*U[0],vp=v1*U[0]+v2*U[1];
-  const yaw=c.yaw-vy,body=c.by-vy,pit=c.pitch-vp*.6,sl=c.sleep,air=c.jump&&c.jump.t>0?c.air:0,panic=c.startle>0;
-  const low=sl*.13+(panic?.12:0),breathe=Math.sin(now*(sl>.5?1.5:2.7))*.012;
-  g.save();g.translate(p[0],p[1]);g.rotate(c.rot);g.scale(s,-s);
-  if(touch){const t=g.getTransform().inverse().transformPoint(new DOMPoint(touch.px*dpr,touch.py*dpr));last=[t.x,t.y]}
-  const near=touch&&c.surf===5&&!c.jump;c.reach+=((near?1:0)-c.reach)*.25;if(c.reach<.02&&!touch)last=null;
-  const hx=c.hx,hy=c.hy-low*150*(1-k);let contact=false;
-
-  // eight stubby legs, feet planted while his body hangs between them
-  const leg=(i,n)=>{
-    const ph=c.step+((n+(i>0?1:0))%2)*Math.PI,mv=clamp(c.speed*6,0,1),lift=Math.max(0,Math.sin(ph))*mv*24,sw=Math.cos(ph)*mv*20;
-    const an=[64,24,-20,-58][n]*Math.PI/180,r=[176,192,192,172][n]*(1+sl*-.1);
-    const A1=[i*[84,146,196,122][n]+sw*Math.sign(c.va||1),base+[-4,2,8,20][n]+lift+(n===3?10:0)],B1=[i*Math.cos(an)*r+sw*.5,Math.sin(an)*r-14+lift*.6];
-    let ft=[mix(A1[0],B1[0],k),mix(A1[1],B1[1],k)];
-    ft=[ft[0]*(1+air*.12)+Math.sin(now*30+n*2+i)*air*7,ft[1]+air*mix(46,0,k)];
-    const hip=[mix(i*62*Math.cos(body*.6),i*66,k)+hx,mix(-26,Math.sin(an)*46-8,k)+hy];
-    let palm=0;const front=n===0;if(front&&i===c.side&&last){hip[0]=mix(hip[0],i*112+hx,c.reach);hip[1]=mix(hip[1],-30+hy,c.reach)}
-    if(front&&c.wave>0&&i===-c.side){const on=clamp(c.wave*4,0,1)*clamp((2.6-c.wave)*4,0,1);hip[0]=mix(hip[0],i*92+hx,on);ft=[mix(ft[0],i*(196+Math.sin(now*13)*44),on),mix(ft[1],128+Math.cos(now*13)*12,on)];palm=on*.6}
-    if(front&&last&&i===c.side&&c.reach>.02){const dx=last[0]-hip[0],dy=last[1]-hip[1],L=Math.hypot(dx,dy)||1,q=Math.min(1,235/L);
-      ft=[mix(ft[0],hip[0]+dx*q,c.reach),mix(ft[1],hip[1]+dy*q,c.reach)];palm=c.reach;contact=near&&L*(1-q)<30&&c.reach>.75}
-    const mx=(hip[0]+ft[0])/2,my=(hip[1]+ft[1])/2,dx=ft[0]-hip[0],dy=ft[1]-hip[1],L=Math.hypot(dx,dy)||1,bend=mix([46,60,62,54][n],i*-Math.sign(dx*i||1)*0+16,k)*(palm?.4:1)*(1-low*1.2);
-    const kn=[mx+mix(i*16,(-dy/L)*i*bend,k),my+mix(bend,(dx/L)*i*bend,k)];
-    g.lineCap=g.lineJoin='round';const path=()=>{g.beginPath();g.moveTo(...hip);g.quadraticCurveTo(kn[0]*2-mx,kn[1]*2-my,ft[0],ft[1])};
-    path();g.strokeStyle=`rgba(${INK},.88)`;g.lineWidth=44;g.stroke();path();g.strokeStyle='#f1f1ed';g.lineWidth=29;g.stroke();
-    // darker sock and a hint of a stripe
-    g.fillStyle=`rgba(${INK},.8)`;g.beginPath();g.ellipse(ft[0],ft[1],20+palm*8,18+palm*8,0,0,7);g.fill();
-    if(palm>.2){g.fillStyle='#d9d5d2';g.beginPath();g.ellipse(ft[0],ft[1],15*palm+4,14*palm+3,0,0,7);g.fill()}
-    fuzz(kn[0],kn[1],20,20,9,300+n*5+i,9,3.4,.5);
-  };
-  const back=Math.cos(yaw)<-.1;
-  const rump=()=>{const x=-Math.sin(body)*mix(104,40,k)+hx*1.3,y=mix(16,-78,k)+hy*1.3+(1-k)*breathe*300,rx=mix(100,92,k)*(1+breathe),ry=mix(94,90,k)*(1+c.sq*.4);
-    fuzz(x,y,rx,ry,54,71,17);fill(oval(x,y,rx,ry),'#ecece8');ink(oval(x,y,rx,ry),11,.8,true,72);
-    for(let i=0;i<3;i++){const q=y+30-i*30,z=(34-i*7);ink([[x-z,q-9],[x,q+5],[x+z,q-9]],8,.42,false,74+i,2)}};
-  const skull=()=>{
-    g.save();g.translate(hx,hy+mix(26,30,k));g.rotate(-clamp(yaw*.07,-.16,.16)+c.tilt*.24*clamp(c.heed*4,0,1)+(panic?Math.sin(now*24)*.03:0)+sl*.05);
-    g.scale(1-c.sq*.5,1+c.sq+breathe);
-    const rx=126,ry=108;fuzz(0,0,rx,ry,74,81,17);
-    const H_=oval(0,0,rx,ry,16);fill(H_,'#f8f8f4');
-    g.save();trace(H_,true,0);g.clip();for(let i=0;i<5;i++)ink([[-120,-58-i*12],[-50,-86-i*7],[50,-86-i*7],[120,-58-i*12]],18,.1,false,84+i);
-    fuzz(0,74,60,16,20,91,15,3.4,.35);g.restore();
-    ink(H_,12,.86,true,82);
-    if(!back||Math.cos(yaw)>0){
-      // two little arms by his mouth, always drumming a bit
-      for(const i of[-1,1]){const th=i*.3+yaw;if(Math.abs(th)>1.4)continue;const x=Math.sin(th)*120,y=-84+pit*30+Math.max(0,Math.sin(now*9+i))*8*(1-sl)*(Math.sin(now*.9)>0?1:.2);
-        fill(oval(x,y,17,25,10),'#f4f4f0');ink(oval(x,y,17,25,10),7,.82,true,95+i,2)}
-      shine=[];
-      const shut=c.blink<0||sl>.6,happy=pressed||c.wave>0||c.heed>1.8;
-      for(const i of[-1,1]){const th=i*.47+yaw;if(Math.abs(th)>1.5)continue;
-        const x=Math.sin(th)*118,w_=Math.max(.2,Math.cos(th*.9)),y=6+pit*46,r=40+(panic?4:0)+c.reach*3;
-        if(shut)ink([[x-28*w_,y+2],[x,y-11],[x+28*w_,y+2]],9,.95,false,100+i,2);
-        else{const lid=clamp(1-sl*1.2,.2,1);
-          g.fillStyle=`rgb(${INK})`;g.beginPath();g.ellipse(x,y,r*w_,r*lid,0,0,7);g.fill();
-          g.strokeStyle='rgba(110,108,112,.55)';g.lineWidth=5;g.beginPath();g.ellipse(x,y,(r-9)*w_,(r-9)*lid,0,3.6,5.8);g.stroke();
-          g.fillStyle='#fff';g.beginPath();g.ellipse(x-11*w_,y+15*lid,12.5*w_,12.5*lid,0,0,7);g.fill();g.beginPath();g.ellipse(x+13*w_,y-13*lid,5.5*w_,5.5*lid,0,0,7);g.fill();
-          const m=g.getTransform().transformPoint(new DOMPoint(x-11*w_,y+15*lid));shine.push([m.x/dpr,m.y/dpr,12.5*s*w_])}}
-      if(Math.abs(yaw)<1.3){const x=Math.sin(yaw)*122,w_=Math.cos(yaw*.9),y=-42+pit*38;
-        if(happy)ink([[x-15*w_,y+5],[x,y-6],[x+15*w_,y+5]],7,1,false,104,1);else ink([[x-8*w_,y],[x+8*w_,y]],7,.85,false,104,1)}
-    }else shine=[];
-    g.restore()};
-  for(const n of[3,2,1])for(const i of[-1,1])leg(i,n);
-  if(back){for(const i of[-1,1])leg(i,0);skull();rump()}
-  else{rump();const r=c.reach>.05&&last;for(const i of[-1,1])if(!r||i!==c.side)leg(i,0);skull();if(r)leg(c.side,0)}
+  const p=P(c.x,c.y,c.d),s=p[2]*W*S, U=[Math.sin(c.rot),Math.cos(c.rot)];
+  const gl=G.x*U[1]-G.y*U[0], lean=c.down?clamp(-gl*.55,-.3,.3):c.bank;
+  const rot=c.rot+lean, sleepy=c.sleep, crouch=Math.max(sleepy*.1,c.rest*.09)+(touch&&c.ground&&c.surf===0&&touch.y<.3&&pressed?.06:0);
+  const sy=1+c.sq-crouch+Math.sin(now*(sleepy>.5?1.6:2.6))*.012, sx=1-c.sq*.6+crouch*.5;
+  // feet stay planted
+  const F=c.fs, fx=p[0]-U[0]*HH*F*p[2]*W, fy=p[1]+U[1]*HH*F*p[2]*W;
+  g.save();g.translate(fx,fy);g.rotate(rot);g.scale(s*sx,-s*sy);
+  const v1=Math.atan2(eye.x-c.x,lens.E+c.d),v2=Math.atan2(EY()-c.y,lens.E+c.d), vy=v1*U[1]-v2*U[0], vp=v1*U[0]+v2*U[1], body=c.by-vy, yaw=c.yaw-vy, pit=c.pitch-vp*.6;
+  const panic=c.startle>0, flap=c.fly>.2;
+  // legs
+  [-1,1].forEach((i,n)=>{
+    const ph=c.step+(n?Math.PI:0),mv=clamp(c.speed*5,0,1),up=Math.max(0,Math.sin(ph))*26*mv+c.fly*(12+Math.sin(now*14+n*2)*8),
+      sw=Math.cos(ph)*16*mv*Math.sign(c.va||1)*clamp(Math.abs(c.va)*4,.2,1)+(panic?Math.sin(now*22+n*3)*14:0),
+      x=i*Math.cos(body)*76+Math.sin(body)*i*-8,o=x+sw+(Math.max(sleepy,c.rest)*i*22);
+    const leg=[[x-26,150],[x-26+sw*.4,80],[o-25,14+up],[o,up],[o+25,14+up],[x+26+sw*.4,80],[x+26,150]];
+    for(const q of leg)q[1]=q[1]*F-(1-F)*105;
+    fill(leg,'#f0f0ec');ink(leg,n?15:12,.85,false,30+n);
+  });
+  // body
+  const B=[];for(let i=0;i<12;i++){const a=i/12*6.283;B.push([Math.cos(a)*124,222*F+Math.sin(a)*122])}
+  fill(B,'#f6f6f2');ink(B,15,.85,true,33);
+  // wings, one of which becomes a hand on the glass
+  const arms=[-1,1].map(i=>{
+    const a=[i*102*Math.cos(body*.8)+Math.sin(body)*30,298*F];
+    const beat=flap?Math.sin(now*(panic?62:44))*.7:Math.sin(now*2.6)*.04, an=(flap?.35:-1.02)+beat-sleepy*.2;
+    let t=[a[0]+i*Math.cos(an)*128,a[1]+Math.sin(an)*128];return{i,a,t,palm:0}});
+  // waving back with the hand on the far side from any finger
+  if(c.wave>0){const w=arms[c.side>0?0:1],on=clamp(c.wave*4,0,1)*clamp((2.6-c.wave)*4,0,1),an=1.05+Math.sin(now*13)*.42;w.hi=1;
+    w.t=[mix(w.t[0],w.a[0]+w.i*Math.cos(an)*150,on),mix(w.t[1],w.a[1]+Math.sin(an)*150,on)]}
+  let contact=false;
+  const near=touch&&c.cares===3&&c.d<.34;
+  let R=arms[c.side>0?1:0];
+  if(touch){const mt=g.getTransform().inverse(),tp=mt.transformPoint(new DOMPoint(touch.px*dpr,touch.py*dpr));last=[tp.x,tp.y]}
+  if(last){let dx=last[0]-R.a[0],dy=last[1]-R.a[1],L=Math.hypot(dx,dy),q=Math.min(1,235/L);
+    const inReach=near&&L<330;c.reach+=((near?1:0)-c.reach)*.22;
+    const e=[R.a[0]+dx*q,R.a[1]+dy*q];R.t=[mix(R.t[0],e[0],c.reach),mix(R.t[1],e[1],c.reach)];
+    contact=inReach&&L*(1-q)<28&&c.reach>.8;R.palm=c.reach;if(c.reach<.02&&!touch)last=null}
+  const wing=(w,n)=>{const dx=w.t[0]-w.a[0],dy=w.t[1]-w.a[1],L=Math.hypot(dx,dy)||1,nx=-dy/L,ny=dx/L,k=26+w.palm*4;
+    const pt=(u,v)=>[w.a[0]+dx*u+nx*v,w.a[1]+dy*u+ny*v];
+    const q=[pt(0,0),pt(.3,k*.55),pt(.7,k),pt(.95,k*.7),pt(1.04,0),pt(.95,-k*.7),pt(.7,-k),pt(.3,-k*.55)];
+    fill(q,w.palm>.1?'#fbfbf8':'rgba(248,248,244,.9)');ink(q,6+w.palm*4,.85,true,36+n);
+    if(w.palm<.4)ink([pt(.08,0),pt(.5,3),pt(.9,0)],3.5,.5,false,39+n)};
+  // blur of the beat behind the drawn wing
+  if(flap)for(const w of arms)if(!w.hi&&w!==R||c.reach<.1)for(const an of[-.35,.1,.55,1])
+    {const e=[w.a[0]+w.i*Math.cos(an)*122,w.a[1]+Math.sin(an)*122],dx=e[0]-w.a[0],dy=e[1]-w.a[1];g.strokeStyle=`rgba(${INK},.1)`;g.lineWidth=34;g.lineCap='round';
+     g.beginPath();g.moveTo(w.a[0]+dx*.3,w.a[1]+dy*.3);g.lineTo(e[0]-dx*.08,e[1]-dy*.08);g.stroke()}
+  arms.forEach((w,n)=>{if(w!==R||c.reach<.1)wing(w,n)});
+  // head
+  g.save();const hs=mix(.72,1,F);g.translate(0,418*F-418*hs);g.scale(1,hs);g.translate(0,290);g.rotate(-clamp(yaw*.1+(sleepy*.12),-.2,.2)+(panic?Math.sin(now*19)*.05:0)+c.tilt*.2*clamp(c.heed*4,0,1));g.translate(yaw*10,-290-sleepy*16+pit*6);
+  fill(HEAD,'#f8f8f4');
+  g.save();trace(HEAD,true,0);g.clip();                       // chin shading, as in the sketch
+  for(let i=0;i<5;i++)ink([[-100,300-i*7],[-40,276-i*3],[40,282-i*3],[108,318-i*7]],16,.13,false,44+i);g.restore();
+  ink(HEAD,14,.88,true,41);
+  const shut=c.blink<0||sleepy>.55||c.rest>.9&&Math.sin(now*.5)>.55, hurt=false;
+  [-.62,.6].forEach((a,n)=>{const th=a+yaw;if(Math.abs(th)>1.45)return;
+    const x=Math.sin(th)*118,w=Math.max(.25,Math.cos(th*.85)),y=(n?462:448)+pit*52;
+    if(hurt){const k=n?-1:1;ink([[x-15*k*w,y+18],[x+13*k*w,y],[x-15*k*w,y-18]],9,1,false,50+n,2)}
+    else if(shut)ink([[x-17*w,y-6],[x,y-12],[x+17*w,y-6]],8,.95,false,50+n,2);
+    else{const h=(29+(panic?6:0)+c.reach*2)*(1-sleepy*.9);for(let k=0;k<3;k++){const q=(k-1)*9*w;ink([[x+q,y-h+9],[x+q,y+h-9]],19*w,.9,false,50+n*4+k,2)}}
+  });
+  if(Math.abs(yaw)<1.45){const x=Math.sin(yaw)*122,w=Math.cos(yaw*.85),y=430+pit*56;
+    if(panic||hurt){const q=[];for(let i=0;i<8;i++){const a=i/8*6.283;q.push([x+Math.cos(a)*10*w,y+Math.sin(a)*12])}fill(q,`rgb(${INK})`)}
+    else if(contact||c.wave>0||c.heed>1.8)ink([[x-15*w,y+3],[x,y-6],[x+15*w,y+3]],8,1,false,58,1);
+    else ink([[x-9*w,y],[x+9*w,y+2]],10,1,false,58,1)}
   g.restore();
-  if(contact&&!pressed){prints.push({x:touch.px,y:touch.py,t:0});navigator.vibrate?.(12);earn(.5);met=true}
+  if(c.reach>=.1)wing(R,4);
+  arms.forEach((w,n)=>{if(w.hi&&w!==R)wing(w,n)});
+  g.restore();
+  if(contact&&!pressed){prints.push({x:touch.px,y:touch.py,t:0});buzz(12);met=true;earn(.5)}
   pressed=contact;
-  if(contact&&prints.length){const q=prints[prints.length-1];q.x=touch.px;q.y=touch.py;q.t=0}
+  if(contact&&prints.length){const q=prints[prints.length-1];q.x=touch.px;q.y=touch.py;q.t=0;q.on=true}
 }
+let last=null;
 function glass(dt){
   prints=prints.filter(p=>p.t<5);
   for(const p of prints){if(!(pressed&&p===prints[prints.length-1]))p.t+=dt;
     const o=(1-p.t/5)*(pressed&&p===prints[prints.length-1]?.25:1),r=W*.1,h=g.createRadialGradient(p.x,p.y,r*.3,p.x,p.y,r*1.25);
     h.addColorStop(0,`rgba(255,255,255,${.55*o})`);h.addColorStop(.7,`rgba(255,255,255,${.5*o})`);h.addColorStop(1,'rgba(255,255,255,0)');
     g.fillStyle=h;g.beginPath();g.arc(p.x,p.y,r*1.25,0,7);g.fill()}
-  if(dark>.01){g.fillStyle=`rgba(22,23,34,${dark*.86})`;g.fillRect(0,0,W,H);
-    if(dark>.3)for(const[x,y,r]of shine){g.fillStyle=`rgba(255,255,255,${dark*.8})`;g.beginPath();g.arc(x,y,Math.max(1.2,r),0,7);g.fill()}
-    note.style.color=dark>.5?'#e9e9e4':''}
+  if(dark>.01){g.fillStyle=`rgba(22,23,34,${dark*.84})`;g.fillRect(0,0,W,H)}note.style.color=dark>.5?'#e9e9e4':''
   // reflections drift against the tilt
   const sh=-eye.x*W*.42;g.save();g.globalAlpha=.32-dark*.2;
   [[.62,.13],[.8,.04]].forEach(([u,w])=>{const x=W*u+sh;poly([[x,0],[x+W*w,0],[x+W*w-H*.42,H],[x-H*.42,H]],'rgba(255,255,255,.55)')});g.restore();
-  g.globalAlpha=1-dark*.85;g.fillStyle=grain;const o=0;g.save();g.translate(-o,-o);g.fillRect(0,0,W+256,H+256);g.restore();g.globalAlpha=1;
+  g.globalAlpha=(1-dark*.85)*.5;g.fillStyle=grain;const o=0;g.save();g.translate(-o,-o);g.fillRect(0,0,W+256,H+256);g.restore();g.globalAlpha=1;
 }
 
+/* ---------- depth of field: your eye is on the glass, so the far end of the box goes soft ---------- */
+const canvas2=()=>{const k=document.createElement('canvas');return[k,k.getContext('2d')]};
+const soft=[...Array(6)].map(canvas2),solo=canvas2(),smear=canvas2();
+const haze=d=>1+(T.blur-1)*clamp(d/T.depth,0,1)**1.25;
+function shrink(from,fw,fh,[k,q],by){const w=Math.max(2,Math.ceil(cv.width/by)),h=Math.max(2,Math.ceil(cv.height/by));if(k.width!==w||k.height!==h){k.width=w;k.height=h}else q.clearRect(0,0,w,h);q.imageSmoothingEnabled=true;q.imageSmoothingQuality='high';q.drawImage(from,0,0,fw,fh,0,0,w,h);return k}
+function depthOfField(){ // each slice further into the box is redrawn a little softer than the one before
+  let from=cv;const n=soft.length,pic=soft.map((l,i)=>from=shrink(from,from.width,from.height,l,haze(T.depth*(i+1)/n)));
+  g.imageSmoothingEnabled=true;g.imageSmoothingQuality='high';
+  pic.forEach((k,i)=>{const d=T.depth*(i+.45)/n;g.save();g.beginPath();[[-.5,0],[.5,0],[.5,A],[-.5,A]].forEach(([x,y],j)=>{const p=P(x,y,d);j?g.lineTo(p[0],p[1]):g.moveTo(p[0],p[1])});g.clip();g.drawImage(k,0,0,W,H);g.restore()})}
+function him(){ // he softens with distance too
+  const by=haze(c.d-.12);if(by<1.35){creature();return}
+  const main=g,[k,q]=solo;if(k.width!==cv.width||k.height!==cv.height){k.width=cv.width;k.height=cv.height}
+  g=q;g.setTransform(1,0,0,1,0,0);g.clearRect(0,0,k.width,k.height);g.setTransform(dpr,0,0,dpr,0,0);creature();g=main;
+  g.drawImage(shrink(k,k.width,k.height,smear,by*.8),0,0,W,H)}
 /* ---------- loop ---------- */
 let now=0,prev=0;
 function frame(ms){
-  const dt=clamp((ms-prev)/1000,0,.05);prev=ms;step(dt);requestAnimationFrame(frame)}
+  const dt=clamp((ms-prev)/1000,0,.05);if(ms-prev<200){slow=mix(slow,ms-prev,.03);if(slow>21&&sharp>1.25&&ms-sharpAt>2500){sharp-=.25;sharpAt=ms;slow=16;size()}}prev=ms;step(dt);requestAnimationFrame(frame)}
+let slow=0;
 function step(dt){
   now+=dt;const n=Math.ceil(dt/.0085)||1;for(let i=0;i<n;i++)sim(dt/n);
   if(!calm)frameNo=Math.floor(now*7)%5;
-  g.setTransform(dpr,0,0,dpr,0,0);room();shadow();thread();creature();glass(dt)}
+  g.setTransform(dpr,0,0,dpr,0,0);room();shadow();depthOfField();him();glass(dt)}
 
+/* ---------- a tiny tap you can feel ---------- */
+let tick=null;
+function buzz(ms){
+  if(navigator.vibrate){navigator.vibrate(ms);return}
+  // iPhones have no vibration for web pages. On iOS 17.4 to 26.4, flipping a hidden switch gives a small tick
+  try{if(!tick){tick=document.createElement('label');tick.setAttribute('aria-hidden','true');tick.style.cssText='position:fixed;left:-99px;top:0;width:1px;height:1px;overflow:hidden';
+      const b=document.createElement('input');b.type='checkbox';b.setAttribute('switch','');b.tabIndex=-1;tick.append(b);document.body.append(tick)}tick.click()}catch{}
+}
 /* ---------- finger ---------- */
 const hover={x:0,y:0};
-function lightOn(){lamp=true;note.style.opacity=0;c.wait=mix(4,1.2,trust);c.gaze=trust>.4?null:[2.3,0];if(Date.now()-(bond.seen||0)>6e5||fast){bond.seen=Date.now();earn(1.5)}}
+function lightOn(){lamp=true;note.style.opacity=0;idle.t=mix(4,1.2,trust);idle.look=trust>.4?null:[2.3,0];if(Date.now()-(bond.seen||0)>6e5||fast){bond.seen=Date.now();earn(1.5)}}
 function pos(e){const r=cv.getBoundingClientRect(),a=spin*Math.PI/180,u=e.clientX-r.left-r.width/2,v=e.clientY-r.top-r.height/2,
   px=clamp(u*Math.cos(a)-v*Math.sin(a)+W/2,0,W),py=clamp(u*Math.sin(a)+v*Math.cos(a)+H/2,0,H);return{px,py,x:px/W-.5,y:(H-py)/W}}
 cv.addEventListener('pointerdown',e=>{lastTouch=performance.now();const p=pos(e),l=P(0,A,.5);
@@ -361,10 +399,10 @@ cv.addEventListener('pointerdown',e=>{lastTouch=performance.now();const p=pos(e)
   if(!lamp){lightOn();return}
   if(audio&&audio.state!=='running')audio.resume();
   try{cv.setPointerCapture(e.pointerId)}catch{}
-  touch={...p,id:e.pointerId};note.style.opacity=0});
+  touch={...p,id:e.pointerId}});
 cv.addEventListener('pointermove',e=>{const p=pos(e);if(touch&&e.pointerId===touch.id)Object.assign(touch,p);
   if(e.pointerType==='mouse'&&!live){hover.x=p.x*2;hover.y=(p.y-A/2)*.8}});
-for(const n of['pointerup','pointercancel'])cv.addEventListener(n,e=>{if(touch&&e.pointerId===touch.id){touch=null;c.wait=R_(1,2.5)}});
+for(const n of['pointerup','pointercancel'])cv.addEventListener(n,e=>{if(touch&&e.pointerId===touch.id){touch=null;idle.t=1.2;idle.x=c.x;idle.d=c.d;idle.look=null}});
 const drop=()=>{touch=null};addEventListener('blur',drop);cv.addEventListener('touchend',e=>{if(!e.touches.length)drop()});cv.addEventListener('touchcancel',drop);
 cv.addEventListener('pointerleave',()=>{hover.x=hover.y=0});
 cv.addEventListener('contextmenu',e=>e.preventDefault());cv.addEventListener('touchstart',e=>e.preventDefault(),{passive:false});
@@ -380,13 +418,13 @@ const unit=v=>{const n=Math.hypot(...v)||1;return v.map(q=>q/n)};
 const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
 const swing=(v,w,t)=>{const k=cross(w,v);return unit(v.map((q,i)=>q+k[i]*t))}; // turn a direction by a spin over time
 const aim=()=>[Math.cos(refLean)*Math.cos(head),Math.cos(refLean)*Math.sin(head),Math.sin(refLean)];
-let head=null,lean0=null,refLean=0,lastT=0,t0=0,still=0,pZ=null;
+let head=null,lean0=null,refLean=0,lastT=0,stamp=0,t0=0,still=0,pZ=null;
 function onTilt(e){
   if(e.beta==null||e.gamma==null)return;
   const q=Math.PI/180,a=(e.alpha||0)*q,b=e.beta*q,k=e.gamma*q,sa=Math.sin(a),ca=Math.cos(a),sb=Math.sin(b),cb=Math.cos(b),sg=Math.sin(k),cg=Math.cos(k);
   // columns of the phone's rotation: its right, up and out-of-the-screen directions in the world
   const X=[ca*cg-sa*sb*sg,sa*cg+ca*sb*sg,-cb*sg],Y=[-sa*cb,ca*cb,sb],Z=[ca*sg+sa*sb*cg,sa*sg-ca*sb*cg,cb*cg];
-  const t=performance.now(),dt=clamp((t-lastT)/1000,.001,.2);lastT=t;
+  const t=performance.now(),st=e.timeStamp,raw=(st>0&&stamp>0&&st-stamp>2&&st-stamp<200?st-stamp:t-lastT)/1000,dt=clamp(raw,.004,.2);lastT=t;stamp=st;
   if(!live){live=true;t0=t;if(asked)watchFace()}
   const dot=(u,v)=>u[0]*v[0]+u[1]*v[1]+u[2]*v[2],o=spin?0:pageTurn()*q,co=Math.cos(o),so=Math.sin(o);
   const turn=(x,y)=>[co*x-so*y,so*x+co*y], w=turn(-X[2],-Y[2]);
@@ -407,7 +445,7 @@ function onTilt(e){
   if(face.ref&&t-face.at<700){
     // the camera knows where your eyes are, so straight on is exactly straight on
     // it also knows how your face is moving around you, so walking or turning does not leave it behind
-    const f=ease(18,dt);ref=face.ref=swing(unit(face.ref.map((q,i)=>q+face.fix[i]*f)),face.vel,dt);face.fix=face.fix.map(q=>q*(1-f));
+    const f=ease(9,dt);ref=face.ref=swing(unit(face.ref.map((q,i)=>q+face.fix[i]*f)),face.vel,dt);face.fix=face.fix.map(q=>q*(1-f));
     // on the move, your hand and head bounce together: trust the camera's view of you over each jolt of the phone
     face.walk+=((walking?.85:0)-face.walk)*ease(2,dt);
     if(face.walk>.01){const co=Z.map((z,i)=>z+X[i]*face.raw[0]+Y[i]*face.raw[1]),n1=Math.hypot(...co);ref=unit(ref.map((q,i)=>mix(q,co[i]/n1,face.walk)))}
@@ -419,7 +457,7 @@ function onTilt(e){
     face.ref=null;const over=Z[2]>.94;refLean+=((over?Math.PI/2:lean0)-refLean)*ease(over?2.2:5,dt);ref=aim();
   }
   const n=Math.max(.2,dot(ref,Z)),v=turn(dot(ref,X)/n,dot(ref,Y)/n),soft=u=>{const a=Math.abs(u);return Math.sign(u)*lens.E*(a<.8?a:.8+.8*Math.tanh((a-.8)/.8))}; // exact to about 40 degrees, then eases
-  const nx=soft(v[0]),ny=soft(v[1]),g1=ease(45,dt);
+  const nx=soft(v[0]),ny=soft(v[1]),g1=ease(30,dt);
   eye.vx+=((nx-eye.tx)/dt-eye.vx)*g1;eye.vy+=((ny-eye.ty)/dt-eye.vy)*g1;eye.tx=nx;eye.ty=ny;eye.at=t;
 
   // gravity, with your natural lean taken out
@@ -433,14 +471,14 @@ const EYES=63, LENS=.72; // mm between eyes, lens length over picture length
 function onFace(k,vw,vh,when){ // k: the two eyes, 0..1 across the picture
   let R=past[past.length-1];if(!R)return;for(const q of past)if(Math.abs(q.t-when)<Math.abs(R.t-when))R=q; // the phone's pose when the picture was taken
   const f=LENS*Math.max(vw,vh),gap=Math.hypot((k[0].x-k[1].x)*vw,(k[0].y-k[1].y)*vh);if(gap<8)return;
-  face.dist=mix(face.dist,clamp(f*EYES/gap,160,900),.2);lens.E=face.dist/lens.mm;
+  face.dist=mix(face.dist,clamp(f*EYES/gap,160,900),.2);lens.want=face.dist/lens.mm;
   const sx=-((k[0].x+k[1].x)/2-.5)*vw/f,sy=-((k[0].y+k[1].y)/2-.5)*vh/f+(Math.max(screen.width,screen.height)*.0828-6)/face.dist;
   const o=pageTurn()*Math.PI/180,x=Math.cos(o)*sx+Math.sin(o)*sy,y=-Math.sin(o)*sx+Math.cos(o)*sy;
   face.raw=face.raw&&performance.now()-face.at<700?[mix(face.raw[0],x,.5),mix(face.raw[1],y,.5)]:[x,y];
   const dir=unit(R.Z.map((z,i)=>z+R.X[i]*x+R.Y[i]*y)),n=performance.now(),gone=n-face.at;face.at=n;
   if(!face.ref||gone>700){face.ref=face.ref||aim();face.vel=[0,0,0];face.fix=dir.map((q,i)=>q-face.ref[i]);return}
   const lag=(n-when)/1000,dt=clamp(gone/1000,.03,.3),then=swing(unit(face.ref.map((q,i)=>q+face.fix[i])),face.vel,-lag),miss=dir.map((q,i)=>q-then[i]);
-  face.fix=face.fix.map((q,i)=>q+miss[i]*.75);const w=cross(then,dir);face.vel=face.vel.map((q,i)=>q+w[i]*face.gain/dt);
+  const far=Math.hypot(...miss),keen=clamp((far-.004)/.05,.06,1);face.fix=face.fix.map((q,i)=>q+miss[i]*.75*keen);const w=cross(then,dir);face.vel=face.vel.map((q,i)=>q*.97+w[i]*face.gain*keen/dt);
   const sp=Math.hypot(...face.vel);if(sp>4)face.vel=face.vel.map(q=>q*4/sp);
 }
 // a wave is something beside your face going back and forth a few times while the phone is fairly steady
@@ -463,7 +501,7 @@ function seeMotion(px,w,h,box,t){ // px: RGBA of a tiny picture, box: your face 
     else if(Math.abs(d)>.035){a.dir*=-1;a.ext=a.p;a.at=a.at.filter(q=>t-q<1700);a.at.push(t);
       if(a.at.length>=4&&t>wave.cool){wave.cool=t+4500;wave.count++;a.at=[];greet()}}});
 }
-function greet(){earn(.6);if(!lamp||Math.random()>.12+trust*1.1)return;c.wave=2.6;c.gaze=null;c.sleep=Math.min(c.sleep,.2);c.vs+=1.1}
+function greet(){earn(.6);if(!lamp||Math.random()>.12+trust*1.1)return;c.wave=2.6;c.rest=0;c.sleep=Math.min(c.sleep,.2);idle.look=null;idle.t=Math.max(idle.t,3);idle.x=c.x;idle.y=c.y;idle.d=c.d;if(c.ground){idle.a=along(side(c.surf),c.x,c.y);c.vs+=1.1}}
 /* ---------- his name: he learns the sound you keep making at him, over days ---------- */
 const KEY_='glassbox.ears'+(fast?'.fast':'');
 let memory=null,audio=null,saveAt=0,heardCount=0,lastTouch=-1e9;
@@ -481,12 +519,31 @@ function heard(x){
   if(m.name&&Math.random()<clamp((m.known-.6)/2.4,0,.95))answer(m.known);
 }
 function answer(k){ // first a glance, then he perks up, and in the end he comes to you
-  if(c.sleep>.5||c.jump)return;
-  c.heed=k<2.6?1.7:3.2;c.tilt=Math.random()<.5?-1:1;c.gaze=null;c.wait=R_(1.5,3);
-  if(k>=1.6)c.vs+=1.2;
-  if(k>=2.6&&c.surf!==5)leap(5,R_(-.12,.12),A*.5)
+  if(c.sleep>.5&&k<1.6)return;
+  c.heed=k<2.6?1.7:3.2;c.tilt=Math.random()<.5?-1:1;c.rest=0;c.sleep=0;idle.look=null;idle.t=c.heed+1;idle.x=c.x;idle.y=c.y;idle.d=c.d;idle.a=along(side(c.surf),c.x,c.y);
+  if(k>=1.6&&c.ground)c.vs+=1.2;
+  if(k>=2.6){idle.x=idle.a=0;idle.y=clamp(c.y,.6,A-.6);idle.d=.2}
 }
 const openAudio=()=>{if(window.claude)return;try{audio=audio||new (window.AudioContext||window.webkitAudioContext)();audio.resume()}catch{}};
+function onThread(v,next,alive,taken,seen){return new Promise((ok,no)=>{
+  if(!window.Worker||!window.OffscreenCanvas||!window.createImageBitmap)return no(Error('not supported'));
+  const w=new Worker('face/worker.js');let busy=false,last=0,up=false;const late=setTimeout(()=>{w.terminate();no(Error('too slow to start'))},25000);
+  const look=async(t,meta)=>{if(!alive()){w.terminate();return}next(look);const n=performance.now();if(busy||document.hidden||!v.videoWidth||n-last<48)return;
+    busy=true;last=n;const vw=v.videoWidth,vh=v.videoHeight,z=240/Math.max(vw,vh),when=taken(meta);
+    try{const pic=await createImageBitmap(v,{resizeWidth:Math.round(vw*z),resizeHeight:Math.round(vh*z)});w.postMessage({pic,t:n,when,vw,vh},[pic])}catch{busy=false}};
+  w.onerror=e=>{clearTimeout(late);w.terminate();if(!up)no(Error(e.message||'worker'))};
+  w.onmessage=e=>{const m=e.data;if(m.ready){up=true;clearTimeout(late);ok();next(look);return}if(m.failed){busy=false;if(!up){clearTimeout(late);w.terminate();no(Error(m.failed))}return}busy=false;seen(m)};
+  w.postMessage({start:true})})}
+async function inPage(v,next,alive,taken,seen){ // older phones: same thing, but far less often so the picture stays smooth
+  const {FaceDetector}=await import('./face/vision_bundle.mjs');
+  const find=await FaceDetector.createFromOptions({wasmLoaderPath:'face/vision_wasm_internal.js',wasmBinaryPath:'face/vision_wasm_internal.wasm'},{baseOptions:{modelAssetPath:'face/face.tflite',delegate:'CPU'},runningMode:'VIDEO',minDetectionConfidence:.6});
+  const c1=document.createElement('canvas'),q=c1.getContext('2d',{willReadFrequently:true}),c2=document.createElement('canvas'),q2=c2.getContext('2d',{willReadFrequently:true});let last=0;
+  const look=(t,meta)=>{if(!alive()){find.close();return}next(look);const n=performance.now();if(document.hidden||!v.videoWidth||n-last<Math.max(110,face.ms*12))return;
+    last=n;const vw=v.videoWidth,vh=v.videoHeight,z=240/Math.max(vw,vh),w=vw>vh?40:30,h=vw>vh?30:40,when=taken(meta);c1.width=vw*z;c1.height=vh*z;q.drawImage(v,0,0,c1.width,c1.height);
+    const d=find.detectForVideo(c1,n).detections.sort((a,b)=>b.boundingBox.width-a.boundingBox.width)[0],b=d?.boundingBox;c2.width=w;c2.height=h;q2.drawImage(c1,0,0,w,h);
+    seen({eyes:d&&d.keypoints,box:b&&{x:b.originX/c1.width,y:b.originY/c1.height,w:b.width/c1.width,h:b.height/c1.height},px:q2.getImageData(0,0,w,h).data,w,h,when,vw,vh,ms:performance.now()-n})};
+  next(look);
+}
 async function watchFace(){
   if(window.claude||face.on||!navigator.mediaDevices?.getUserMedia)return;face.on=true;
   try{
@@ -495,22 +552,12 @@ async function watchFace(){
     openAudio();try{startEars(cam)}catch(e){console.warn('No hearing:',e?.message||e)}
     const v=document.createElement('video');v.muted=v.playsInline=true;v.setAttribute('playsinline','');v.setAttribute('aria-hidden','true');
     v.style.cssText='position:fixed;left:0;top:0;width:2px;height:2px;opacity:.01;pointer-events:none';v.srcObject=cam;document.body.append(v);await v.play();
-    const {FaceDetector}=await import('./face/vision_bundle.mjs');
-    const find=await FaceDetector.createFromOptions({wasmLoaderPath:'face/vision_wasm_internal.js',wasmBinaryPath:'face/vision_wasm_internal.wasm'},
-      {baseOptions:{modelAssetPath:'face/face.tflite',delegate:'CPU'},runningMode:'VIDEO',minDetectionConfidence:.6});
-    const small=document.createElement('canvas'),q=small.getContext('2d',{willReadFrequently:true}),tiny=document.createElement('canvas'),tq=tiny.getContext('2d',{willReadFrequently:true});let last=0,seen=-1;
-    const look=(t,meta)=>{
-      if(cam.getVideoTracks()[0].readyState==='ended'){v.remove();find.close();face.on=false;return}
-      next();const n=performance.now();
-      if(document.hidden||!v.videoWidth||v.currentTime===seen||n-last<Math.max(50,face.ms*6))return; // never more than a slice of each second
-      last=n;seen=v.currentTime;const vw=v.videoWidth,vh=v.videoHeight,z=240/Math.max(vw,vh);
-      small.width=vw*z;small.height=vh*z;q.drawImage(v,0,0,small.width,small.height);
-      const c=meta?.captureTime,when=c&&n-c>0&&n-c<300?c:n-85;
-      const d=find.detectForVideo(small,n).detections;face.ms=mix(face.ms,performance.now()-n,.2);
-      if(d.length){d.sort((a,b)=>b.boundingBox.width-a.boundingBox.width);onFace(d[0].keypoints,vw,vh,when)}
-      const b=d[0]?.boundingBox,tw=vw>vh?40:30,th=vw>vh?30:40;if(tiny.width!==tw||tiny.height!==th){tiny.width=tw;tiny.height=th;wave.prev=null}
-      tq.drawImage(small,0,0,tw,th);seeMotion(tq.getImageData(0,0,tw,th).data,tw,th,b&&{x:b.originX/small.width,y:b.originY/small.height,w:b.width/small.width,h:b.height/small.height},n)};
-    const next=()=>v.requestVideoFrameCallback?v.requestVideoFrameCallback(look):setTimeout(look,50);next();
+    const next=f=>v.requestVideoFrameCallback?v.requestVideoFrameCallback(f):setTimeout(f,50,performance.now());
+    const alive=()=>{if(cam.getVideoTracks()[0].readyState!=='ended')return true;v.remove();face.on=false;return false};
+    const taken=meta=>{const n=performance.now(),k=meta?.captureTime;return k&&n-k>0&&n-k<300?k:n-85};
+    const seen=m=>{face.ms=mix(face.ms,m.ms,.2);if(m.eyes)onFace(m.eyes,m.vw,m.vh,m.when);seeMotion(m.px,m.w,m.h,m.box,performance.now())};
+    try{await onThread(v,next,alive,taken,seen);face.where='thread'}
+    catch(e){console.warn('Face tracking on the main thread:',e?.message||e);await inPage(v,next,alive,taken,seen);face.where='page'}
   }catch(e){console.warn('No face tracking, using motion only:',e?.message||e)}
 }
 document.addEventListener('visibilitychange',()=>{lean0=null;pZ=null;still=0;t0=performance.now();touch=null;prev=t0;if(document.hidden)lamp=false;else say('Tap to turn on his light');face.ref=null;if(!document.hidden){audio?.resume();if(live)setTimeout(watchFace,300)}});
@@ -538,7 +585,7 @@ mb.addEventListener('click',async()=>{if(asked)return;asked=true;openAudio();lig
   if(state==='granted'&&!DO.requestPermission){asked=true;listen();return}
   say(window.claude?'Tap to turn on his light':'Tap to turn on his light. He can see and hear you, but nothing leaves your phone.');mb.hidden=false;
 })();
-window.__box={leap,choose,earn,lightOn,get trust(){return trust},set trust(v){trust=v},get touch(){return touch},memory,answer,get heardCount(){return heardCount},get audio(){return audio&&audio.state},wave,greet,face,setWalk(v){walking=v},onFace,lens,c,get walking(){return walking},G,step,eye,stop(){requestAnimationFrame=()=>{}}};
+window.__box={eye,G,earn,lightOn,get trust(){return trust},set trust(v){trust=v},memory,answer,get heardCount(){return heardCount},get audio(){return audio&&audio.state},wave,greet,face,setWalk(v){walking=v},onFace,lens,c,get walking(){return walking},G,step,eye,stop(){requestAnimationFrame=()=>{}}};
 requestAnimationFrame(frame);
 // home-screen copies can hold on to an old build: load the newest one once per launch
 if(location.hostname.endsWith('github.io'))try{if(!sessionStorage.fresh){sessionStorage.fresh=1;
