@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Creature in a glass box</title>
-<meta name="claude:search" content="A virtual pet prototype. The phone screen becomes a glass box with a small egg-headed charcoal creature living inside. Tilting the phone changes the view into the room and sends the winged creature flying, and holding it straight or laying it flat lets it land and rest; touching the glass brings it over to press its hand against your finger. Hand-drawn pencil look, like a Tamagotchi in a 3D diorama.">
+<meta name="claude:search" content="A virtual pet prototype. The phone screen becomes a glass box with a small egg-headed charcoal creature living inside. Tilting the phone, or moving your head when the camera is allowed, changes the view into the room and sends the winged creature flying, and holding it straight or laying it flat lets it land and rest; touching the glass brings it over to press its hand against your finger. Hand-drawn pencil look, like a Tamagotchi in a 3D diorama.">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -32,7 +32,7 @@ canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none;displa
 
 <script>
 {
-const BUILD=2; // raise by one with every change
+const BUILD=3; // raise by one with every change
 const $=i=>document.getElementById(i), cv=$('c'), g=cv.getContext('2d'), stage=$('stage'), note=$('note');
 const calm=matchMedia('(prefers-reduced-motion:reduce)').matches;
 const clamp=(v,a,b)=>v<a?a:v>b?b:v, mix=(a,b,t)=>a+(b-a)*t, ease=(r,dt)=>1-Math.exp(-r*dt);
@@ -331,6 +331,9 @@ addEventListener('keydown',e=>{const k=KEY[e.key];if(k){tip[k[0]]=k[1];e.prevent
 addEventListener('keyup',e=>{const k=KEY[e.key];if(k)tip[k[0]]=0});
 
 /* ---------- real phone motion ---------- */
+const past=[],face={dir:null,at:-1e9,ref:null,dist:350,on:false,ms:0};
+const unit=v=>{const n=Math.hypot(...v)||1;return v.map(q=>q/n)};
+const aim=()=>[Math.cos(refLean)*Math.cos(head),Math.cos(refLean)*Math.sin(head),Math.sin(refLean)];
 let head=null,lean0=null,refLean=0,lastT=0,t0=0,still=0,pZ=null;
 function onTilt(e){
   if(e.beta==null||e.gamma==null)return;
@@ -338,7 +341,7 @@ function onTilt(e){
   // columns of the phone's rotation: its right, up and out-of-the-screen directions in the world
   const X=[ca*cg-sa*sb*sg,sa*cg+ca*sb*sg,-cb*sg],Y=[-sa*cb,ca*cb,sb],Z=[ca*sg+sa*sb*cg,sa*sg-ca*sb*cg,cb*cg];
   const t=performance.now(),dt=clamp((t-lastT)/1000,.001,.2);lastT=t;
-  if(!live){live=true;t0=t;note.style.opacity=met?0:1;setTimeout(()=>{note.style.opacity=0},7000)}
+  if(!live){live=true;t0=t;note.style.opacity=met?0:1;if(asked)watchFace();setTimeout(()=>{note.style.opacity=0},7000)}
   const dot=(u,v)=>u[0]*v[0]+u[1]*v[1]+u[2]*v[2],o=(screen.orientation?.angle??window.orientation??0)*q,co=Math.cos(o),so=Math.sin(o);
   const turn=(x,y)=>[co*x-so*y,so*x+co*y], w=turn(-X[2],-Y[2]);
 
@@ -348,11 +351,21 @@ function onTilt(e){
   const moved=pZ?Math.acos(clamp(dot(pZ,Z),-1,1))/dt:9;pZ=Z;still=moved<.2?still+dt:0;
   const fresh=lean0===null||t-t0<350,isFlat=Z[2]>.88,L=isFlat?.8:clamp(lean,-.35,1.1);
   if(fresh){lean0=refLean=L;head=hd}
-  else if(!isFlat&&still>1.6&&Math.abs(w[0])<.25){const f=ease(.5,dt);if(w[1]<-.1)lean0+=(L-lean0)*f;head+=angDiff(hd,head)*f}
+  else if(!face.ref&&!isFlat&&still>1.6&&Math.abs(w[0])<.25){const f=ease(.5,dt);if(w[1]<-.1)lean0+=(L-lean0)*f;head+=angDiff(hd,head)*f}
 
-  // laid flat, your eye moves over the top of it, so "straight" becomes straight down
-  const over=Z[2]>.94;refLean+=((over?Math.PI/2:lean0)-refLean)*ease(over?2.2:5,dt);
-  const ref=[Math.cos(refLean)*Math.cos(head),Math.cos(refLean)*Math.sin(head),Math.sin(refLean)];
+  past.push({t,X,Y,Z});if(past.length>40)past.shift();
+  let ref;
+  if(face.dir&&t-face.at<700){
+    // the camera knows where your eyes are, so straight on is exactly straight on
+    if(!face.ref)face.ref=aim();
+    const f=ease(9,dt);ref=face.ref=unit(face.ref.map((q,i)=>mix(q,face.dir[i],f)));
+    refLean=Math.asin(clamp(ref[2],-1,1));head=ref[2]>.9?hd:Math.atan2(ref[1],ref[0]);
+    // facing you squarely also resets what counts as level for him
+    if(dot(ref,Z)>.99&&Math.abs(w[0])<.3&&!isFlat&&moved<.6)lean0+=(L-lean0)*ease(1.8,dt);
+  }else{
+    // no face in view: laid flat, your eye is probably over the top of it
+    face.ref=null;const over=Z[2]>.94;refLean+=((over?Math.PI/2:lean0)-refLean)*ease(over?2.2:5,dt);ref=aim();
+  }
   const n=Math.max(.2,dot(ref,Z)),v=turn(dot(ref,X)/n,dot(ref,Y)/n),soft=u=>T.range*Math.tanh(u*T.eyeDist/T.range);
   const nx=soft(v[0]),ny=soft(v[1]),g1=ease(45,dt);
   eye.vx+=((nx-eye.tx)/dt-eye.vx)*g1;eye.vy+=((ny-eye.ty)/dt-eye.vy)*g1;eye.tx=nx;eye.ty=ny;eye.at=t;
@@ -363,7 +376,39 @@ function onTilt(e){
   let x=mix(w[0],w[0]/m*Math.cos(p),s),y=mix(-(u*cl+d*sl),w[1]/m*Math.cos(p),s),e2=mix(d*cl-u*sl,Math.sin(p),s);
   const N=Math.hypot(x,y,e2)||1;G.x=x/N;G.y=y/N;G.d=e2/N;G.f=Z[2];
 }
-document.addEventListener('visibilitychange',()=>{lean0=null;pZ=null;still=0;t0=performance.now();touch=null;prev=t0});
+/* ---------- where your face is: front camera, worked out on the phone, nothing saved or sent ---------- */
+const CAMERA_UP=70, EYES=63, LENS=.78; // mm from screen centre up to the camera, mm between eyes, lens length over picture length
+function onFace(k,vw,vh,when){ // k: the two eyes, 0..1 across the picture
+  let R=past[past.length-1];if(!R)return;for(const q of past)if(Math.abs(q.t-when)<Math.abs(R.t-when))R=q; // the phone's pose when the picture was taken
+  const f=LENS*Math.max(vw,vh),gap=Math.hypot((k[0].x-k[1].x)*vw,(k[0].y-k[1].y)*vh);if(gap<8)return;
+  face.dist=mix(face.dist,clamp(f*EYES/gap,160,900),.25);
+  const sx=-((k[0].x+k[1].x)/2-.5)*vw/f,sy=-((k[0].y+k[1].y)/2-.5)*vh/f+CAMERA_UP/face.dist;
+  const o=(screen.orientation?.angle??window.orientation??0)*Math.PI/180,x=Math.cos(o)*sx+Math.sin(o)*sy,y=-Math.sin(o)*sx+Math.cos(o)*sy;
+  face.dir=unit(R.Z.map((z,i)=>z+R.X[i]*x+R.Y[i]*y));face.at=performance.now();
+}
+async function watchFace(){
+  if(window.claude||face.on||!navigator.mediaDevices?.getUserMedia)return;face.on=true;
+  try{
+    const cam=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:'user',width:{ideal:640},height:{ideal:480},frameRate:{ideal:30}}});
+    const v=document.createElement('video');v.muted=v.playsInline=true;v.setAttribute('playsinline','');v.setAttribute('aria-hidden','true');
+    v.style.cssText='position:fixed;left:0;top:0;width:2px;height:2px;opacity:.01;pointer-events:none';v.srcObject=cam;document.body.append(v);await v.play();
+    const {FaceDetector}=await import('./face/vision_bundle.mjs');
+    const find=await FaceDetector.createFromOptions({wasmLoaderPath:'face/vision_wasm_internal.js',wasmBinaryPath:'face/vision_wasm_internal.wasm'},
+      {baseOptions:{modelAssetPath:'face/face.tflite',delegate:'CPU'},runningMode:'VIDEO',minDetectionConfidence:.6});
+    const small=document.createElement('canvas'),q=small.getContext('2d',{willReadFrequently:true});let last=0,seen=-1;
+    const look=(t,meta)=>{
+      if(cam.getVideoTracks()[0].readyState==='ended'){v.remove();find.close();face.on=false;return}
+      next();const n=performance.now();
+      if(document.hidden||!v.videoWidth||v.currentTime===seen||n-last<Math.max(50,face.ms*6))return; // never more than a slice of each second
+      last=n;seen=v.currentTime;const vw=v.videoWidth,vh=v.videoHeight,z=240/Math.max(vw,vh);
+      small.width=vw*z;small.height=vh*z;q.drawImage(v,0,0,small.width,small.height);
+      const c=meta?.captureTime,when=c&&n-c>0&&n-c<300?c:n-85;
+      const d=find.detectForVideo(small,n).detections;face.ms=mix(face.ms,performance.now()-n,.2);
+      if(d.length){d.sort((a,b)=>b.boundingBox.width-a.boundingBox.width);onFace(d[0].keypoints,vw,vh,when)}};
+    const next=()=>v.requestVideoFrameCallback?v.requestVideoFrameCallback(look):setTimeout(look,50);next();
+  }catch(e){console.warn('No face tracking, using motion only:',e?.message||e)}
+}
+document.addEventListener('visibilitychange',()=>{lean0=null;pZ=null;still=0;t0=performance.now();touch=null;prev=t0;face.ref=face.dir=null;if(live&&!document.hidden)setTimeout(watchFace,300)});
 const mb=$('motion'),DO=window.DeviceOrientationEvent;let perms=null,state='granted';
 let asked=false;const say=t=>{note.textContent=t;note.style.opacity=1;met=false};
 const BLOCKED='No motion in this app. Open me in Safari or Chrome.';
@@ -380,10 +425,10 @@ mb.addEventListener('click',async()=>{if(asked)return;asked=true;
   if(!DO||!matchMedia('(pointer:coarse)').matches)return;
   if(window.claude?.use){try{perms=await claude.use('permissions');state=perms?await perms.state('motion'):'unavailable'}catch{state='unavailable'}
     if(state==='unavailable'||state==='denied'){say(BLOCKED);return}}
-  if(state==='granted'&&!DO.requestPermission){listen();return}
-  say('Tap to pick up the box');mb.hidden=false;
+  if(state==='granted'&&!DO.requestPermission){asked=true;listen();return}
+  say(window.claude?'Tap to pick up the box':'Tap to pick up the box. The camera only finds your face, and nothing leaves your phone.');mb.hidden=false;
 })();
-window.__box={c,G,step,eye,stop(){requestAnimationFrame=()=>{}}};
+window.__box={face,c,G,step,eye,stop(){requestAnimationFrame=()=>{}}};
 requestAnimationFrame(frame);
 // home-screen copies can hold on to an old build: load the newest one once per launch
 if(location.hostname.endsWith('github.io'))try{if(!sessionStorage.fresh){sessionStorage.fresh=1;
